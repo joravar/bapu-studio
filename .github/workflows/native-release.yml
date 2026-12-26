@@ -21,13 +21,9 @@ jobs:
             bin_name: bapu-studio.exe
             arch_slug: windows-x64
           - os: macos-latest
-            target: aarch64-apple-darwin
+            target: aarch64-apple-darwin,x86_64-apple-darwin
             bin_name: bapu-studio
-            arch_slug: macos-arm64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bin_name: bapu-studio
-            arch_slug: macos-x64
+            arch_slug: macos
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin_name: bapu-studio
@@ -56,15 +52,20 @@ jobs:
           workspaces: native -> target
 
       - name: Lint workspace (Clippy)
-        if: matrix.target != 'x86_64-apple-darwin'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run workspace tests
-        if: matrix.target != 'x86_64-apple-darwin'
         run: cargo test --workspace
 
       - name: Build release binaries (desktop + CLI)
+        if: runner.os != 'macOS'
         run: cargo build --release --target ${{ matrix.target }} -p bapu-app -p bapu-cli
+
+      - name: Build macOS arm64 & x64 release binaries (desktop + CLI)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --target aarch64-apple-darwin -p bapu-app -p bapu-cli
+          cargo build --release --target x86_64-apple-darwin -p bapu-app -p bapu-cli
 
       - name: Package & sign Windows release assets
         if: runner.os == 'Windows'
@@ -154,7 +155,7 @@ jobs:
             Remove-Item -Force $pfxPath -ErrorAction SilentlyContinue
           }
 
-      - name: Package, Sign & Notarize macOS .app, .dmg & .zip
+      - name: Package, Sign & Notarize macOS arm64 & x64 (.app, .dmg, .zip & CLI)
         if: runner.os == 'macOS'
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -165,14 +166,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ../dist-assets
-          APP_DIR="$RUNNER_TEMP/Bapu Studio.app"
-          rm -rf "$APP_DIR"
-          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
-          cp "target/${{ matrix.target }}/release/bapu-studio" "$APP_DIR/Contents/MacOS/bapu-studio"
-          chmod +x "$APP_DIR/Contents/MacOS/bapu-studio"
-
-          # Build crisp macOS AppIcon.icns from build/icon.png
+          # Build crisp macOS AppIcon.icns once from build/icon.png
           ICONSET="$RUNNER_TEMP/AppIcon.iconset"
           rm -rf "$ICONSET"
           mkdir -p "$ICONSET"
@@ -182,7 +177,8 @@ jobs:
             sz2=$((sz * 2))
             sips -z $sz2 $sz2 "$SRC_ICON" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
           done
-          iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+          ICNS_PATH="$RUNNER_TEMP/AppIcon.icns"
+          iconutil -c icns "$ICONSET" -o "$ICNS_PATH"
 
           APP_VERSION="${{ github.ref_name }}"
           APP_VERSION="${APP_VERSION#v}"
@@ -191,7 +187,42 @@ jobs:
             APP_VERSION="$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
           fi
 
-          cat > "$APP_DIR/Contents/Info.plist" <<EOF
+          # Import Apple Developer ID signing certificate once for both architectures
+          SIGN_IDENTITY=""
+          if [ -n "${CSC_LINK:-}" ] && [ -n "${CSC_KEY_PASSWORD:-}" ]; then
+            echo "Importing Apple Developer ID certificate..."
+            KEYCHAIN_PATH="$RUNNER_TEMP/bapu-signing.keychain-db"
+            KEYCHAIN_PASS="$(uuidgen)"
+            CLEAN_B64="${CSC_LINK#*base64,}"
+            printf '%s' "$CLEAN_B64" | tr -d ' \t\r\n' | base64 --decode > "$RUNNER_TEMP/cert.p12"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$RUNNER_TEMP/cert.p12" -P "$CSC_KEY_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+            SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep "Developer ID Application" | head -n 1 | awk -F '"' '{print $2}' || true)"
+            if [ -z "$SIGN_IDENTITY" ]; then
+              echo "::warning::No 'Developer ID Application' identity found in CSC_LINK; proceeding unsigned."
+            fi
+          fi
+
+          for ENTRY in "aarch64-apple-darwin:macos-arm64" "x86_64-apple-darwin:macos-x64"; do
+            TARGET="${ENTRY%%:*}"
+            ARCH_SLUG="${ENTRY##*:}"
+            echo "=== Packaging $ARCH_SLUG ($TARGET) ==="
+
+            APP_DIR="$RUNNER_TEMP/Bapu Studio.app"
+            rm -rf "$APP_DIR"
+            mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+
+            cp "target/${TARGET}/release/bapu-studio" "$APP_DIR/Contents/MacOS/bapu-studio"
+            chmod +x "$APP_DIR/Contents/MacOS/bapu-studio"
+            cp "$ICNS_PATH" "$APP_DIR/Contents/Resources/AppIcon.icns"
+
+            cat > "$APP_DIR/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -220,82 +251,64 @@ jobs:
           </plist>
           EOF
 
-          ZIP_PATH="../dist-assets/Bapu-Studio-${{ matrix.arch_slug }}.zip"
-          DMG_PATH="../dist-assets/Bapu-Studio-${{ matrix.arch_slug }}.dmg"
+            ZIP_PATH="../dist-assets/Bapu-Studio-${ARCH_SLUG}.zip"
+            DMG_PATH="../dist-assets/Bapu-Studio-${ARCH_SLUG}.dmg"
 
-          SIGN_IDENTITY=""
-          if [ -n "${CSC_LINK:-}" ] && [ -n "${CSC_KEY_PASSWORD:-}" ]; then
-            echo "Importing Apple Developer ID certificate..."
-            KEYCHAIN_PATH="$RUNNER_TEMP/bapu-signing.keychain-db"
-            KEYCHAIN_PASS="$(uuidgen)"
-            CLEAN_B64="${CSC_LINK#*base64,}"
-            printf '%s' "$CLEAN_B64" | tr -d ' \t\r\n' | base64 --decode > "$RUNNER_TEMP/cert.p12"
-
-            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security import "$RUNNER_TEMP/cert.p12" -P "$CSC_KEY_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-
-            SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep "Developer ID Application" | head -n 1 | awk -F '"' '{print $2}' || true)"
             if [ -n "$SIGN_IDENTITY" ]; then
-              echo "Signing Bapu Studio.app with identity: $SIGN_IDENTITY"
+              echo "Signing Bapu Studio.app ($ARCH_SLUG) with identity: $SIGN_IDENTITY"
               codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR"
               codesign --verify --deep --strict --verbose=2 "$APP_DIR"
-            else
-              echo "::warning::No 'Developer ID Application' identity found in CSC_LINK; proceeding unsigned."
             fi
-          fi
 
-          ditto -c -k --keepParent "$APP_DIR" "$ZIP_PATH"
+            ditto -c -k --keepParent "$APP_DIR" "$ZIP_PATH"
 
-          if [ -n "$SIGN_IDENTITY" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
-            echo "Submitting Bapu Studio.app to Apple Notarization service..."
-            if xcrun notarytool submit "$ZIP_PATH" \
-              --apple-id "$APPLE_ID" \
-              --team-id "$APPLE_TEAM_ID" \
-              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-              --wait; then
-              xcrun stapler staple "$APP_DIR"
-              rm -f "$ZIP_PATH"
-              ditto -c -k --keepParent "$APP_DIR" "$ZIP_PATH"
-            else
-              echo "::warning::notarytool app notarization returned non-zero; packaging signed bundle."
-            fi
-          fi
-
-          # Create DMG with Applications symlink for drag-and-drop install
-          DMG_STAGE="$RUNNER_TEMP/dmg-stage"
-          rm -rf "$DMG_STAGE"
-          mkdir -p "$DMG_STAGE"
-          cp -R "$APP_DIR" "$DMG_STAGE/Bapu Studio.app"
-          ln -s /Applications "$DMG_STAGE/Applications"
-          hdiutil create -volname "Bapu Studio" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
-
-          if [ -n "$SIGN_IDENTITY" ]; then
-            codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
-            if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
-              if xcrun notarytool submit "$DMG_PATH" \
+            if [ -n "$SIGN_IDENTITY" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+              echo "Submitting Bapu Studio.app ($ARCH_SLUG) to Apple Notarization service..."
+              if xcrun notarytool submit "$ZIP_PATH" \
                 --apple-id "$APPLE_ID" \
                 --team-id "$APPLE_TEAM_ID" \
                 --password "$APPLE_APP_SPECIFIC_PASSWORD" \
                 --wait; then
-                xcrun stapler staple "$DMG_PATH"
+                xcrun stapler staple "$APP_DIR"
+                rm -f "$ZIP_PATH"
+                ditto -c -k --keepParent "$APP_DIR" "$ZIP_PATH"
+              else
+                echo "::warning::notarytool app notarization returned non-zero for $ARCH_SLUG; packaging signed bundle."
               fi
             fi
-          fi
 
-          # Package standalone headless CLI binary (`bapu`)
-          CLI_STAGE="$RUNNER_TEMP/bapu-cli"
-          rm -rf "$CLI_STAGE"
-          mkdir -p "$CLI_STAGE"
-          cp "target/${{ matrix.target }}/release/bapu" "$CLI_STAGE/bapu"
-          chmod +x "$CLI_STAGE/bapu"
-          if [ -n "$SIGN_IDENTITY" ]; then
-            codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$CLI_STAGE/bapu"
-          fi
-          tar -czf "../dist-assets/bapu-cli-${{ matrix.arch_slug }}.tar.gz" -C "$CLI_STAGE" bapu
+            # Create DMG with Applications symlink for drag-and-drop install
+            DMG_STAGE="$RUNNER_TEMP/dmg-stage"
+            rm -rf "$DMG_STAGE"
+            mkdir -p "$DMG_STAGE"
+            cp -R "$APP_DIR" "$DMG_STAGE/Bapu Studio.app"
+            ln -s /Applications "$DMG_STAGE/Applications"
+            hdiutil create -volname "Bapu Studio" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+
+            if [ -n "$SIGN_IDENTITY" ]; then
+              codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+              if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+                if xcrun notarytool submit "$DMG_PATH" \
+                  --apple-id "$APPLE_ID" \
+                  --team-id "$APPLE_TEAM_ID" \
+                  --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+                  --wait; then
+                  xcrun stapler staple "$DMG_PATH"
+                fi
+              fi
+            fi
+
+            # Package standalone headless CLI binary (`bapu`)
+            CLI_STAGE="$RUNNER_TEMP/bapu-cli-${ARCH_SLUG}"
+            rm -rf "$CLI_STAGE"
+            mkdir -p "$CLI_STAGE"
+            cp "target/${TARGET}/release/bapu" "$CLI_STAGE/bapu"
+            chmod +x "$CLI_STAGE/bapu"
+            if [ -n "$SIGN_IDENTITY" ]; then
+              codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$CLI_STAGE/bapu"
+            fi
+            tar -czf "../dist-assets/bapu-cli-${ARCH_SLUG}.tar.gz" -C "$CLI_STAGE" bapu
+          done
 
       - name: Clean up temporary macOS signing keychain
         if: always() && runner.os == 'macOS'
@@ -313,7 +326,7 @@ jobs:
       - name: Upload Release Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: assets-${{ matrix.target }}
+          name: assets-${{ matrix.arch_slug }}
           path: dist-assets/*
 
   publish-release:
