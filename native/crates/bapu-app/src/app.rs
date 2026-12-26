@@ -40,6 +40,7 @@ pub enum ApiReqSubTab {
     Headers,
     Body,
     Auth,
+    Asserts,
     PreScript,
     Tests,
     Examples,
@@ -50,6 +51,7 @@ pub enum ApiReqSubTab {
 pub enum ApiRespSubTab {
     Preview,
     Raw,
+    Diff,
     Headers,
     Cookies,
     Tests,
@@ -139,6 +141,12 @@ pub struct BapuApp {
     pub open_tabs: Vec<ApiRequest>,
     pub active_tab: usize,
     pub tab_responses: HashMap<String, ApiResponse>,
+    pub response_baseline: Option<(String, String)>,
+    pub active_db_task: Option<tokio::task::AbortHandle>,
+    pub pending_unsafe_sql: Option<(bapu_core::developer_tools::SqlSafetyWarning, String, bool)>,
+    pub dotenv_import_open: bool,
+    pub dotenv_import_text: String,
+    pub env_diff_open: bool,
     pub api_req_subtab: ApiReqSubTab,
     pub api_resp_subtab: ApiRespSubTab,
     pub resp_filter: String,
@@ -417,10 +425,17 @@ impl BapuApp {
             environments.push(default_environment());
         }
 
-        let active_request = collections
-            .first()
-            .and_then(|c| c.requests.first().cloned())
-            .unwrap_or_else(blank_request);
+        let saved_open_tabs = storage.load_open_tabs().unwrap_or_default();
+        let (open_tabs, active_request) = if !saved_open_tabs.is_empty() {
+            let first = saved_open_tabs[0].clone();
+            (saved_open_tabs, first)
+        } else {
+            let first = collections
+                .first()
+                .and_then(|c| c.requests.first().cloned())
+                .unwrap_or_else(blank_request);
+            (vec![first.clone()], first)
+        };
 
         let (events_tx, events_rx) = mpsc::channel();
         let (stream_events_tx, stream_events_rx) = mpsc::channel();
@@ -442,10 +457,16 @@ impl BapuApp {
             collapsed_collections: HashSet::new(),
             new_collection_name: String::new(),
             new_collection_open: false,
-            active_request: active_request.clone(),
-            open_tabs: vec![active_request],
+            active_request,
+            open_tabs,
             active_tab: 0,
             tab_responses: HashMap::new(),
+            response_baseline: None,
+            active_db_task: None,
+            pending_unsafe_sql: None,
+            dotenv_import_open: false,
+            dotenv_import_text: String::new(),
+            env_diff_open: false,
             api_req_subtab: ApiReqSubTab::Params,
             api_resp_subtab: ApiRespSubTab::Preview,
             resp_filter: String::new(),
@@ -620,6 +641,22 @@ impl BapuApp {
     fn sync_active_into_tabs(&mut self) {
         if let Some(slot) = self.open_tabs.get_mut(self.active_tab) {
             *slot = self.active_request.clone();
+        }
+    }
+
+    /// Returns true if `req` has edits that differ from its saved copy in `self.collections`
+    /// (or if it is a new unsaved request with a non-empty URL).
+    pub fn is_tab_dirty(&self, req: &ApiRequest) -> bool {
+        let saved = self
+            .collections
+            .iter()
+            .flat_map(|c| c.requests.iter())
+            .find(|r| r.id == req.id);
+        match saved {
+            Some(orig) => {
+                serde_json::to_string(orig).ok() != serde_json::to_string(req).ok()
+            }
+            None => !req.url.trim().is_empty() || !req.body_content.trim().is_empty(),
         }
     }
 
@@ -879,6 +916,20 @@ impl BapuApp {
 
             if let Ok(ref mut resp) = result {
                 resp.console_logs.extend(pre_logs);
+                let mut combined_tests = bapu_core::developer_tools::evaluate_assertions(
+                    &resolved_request.assertions,
+                    resp,
+                );
+                let extracted_vars = bapu_core::developer_tools::apply_response_extractors(
+                    &resolved_request.extractors,
+                    resp,
+                );
+                for (k, v) in extracted_vars {
+                    resp.console_logs
+                        .push(format!("[Chained Var] {k} = {v}"));
+                    updated_env_vars.insert(k.clone(), v.clone());
+                    apply_kv(&mut env.variables, &k, &v);
+                }
                 let test_src = request
                     .test_script
                     .as_deref()
@@ -892,12 +943,13 @@ impl BapuApp {
                         Some(resp),
                         &extra,
                     );
-                    resp.test_results = test_res.test_results;
+                    combined_tests.extend(test_res.test_results);
                     resp.console_logs.extend(test_res.logs);
                     updated_env_vars.extend(test_res.updated_env_vars);
                     updated_globals.extend(test_res.updated_globals);
                     updated_col_vars.extend(test_res.updated_collection_vars);
                 }
+                resp.test_results = combined_tests;
             }
 
             let history_entry = HistoryItem {
@@ -1037,6 +1089,9 @@ impl BapuApp {
                 ssh_password: None,
                 ssh_private_key: None,
                 ssh_passphrase: None,
+                env_tag: bapu_core::types::DbEnvTag::Local,
+                read_only: false,
+                safe_mode: true,
                 is_connected: true,
                 is_demo_db: false,
                 tables: vec![],
@@ -1228,15 +1283,44 @@ impl BapuApp {
         });
     }
 
+    pub fn resolved_active_db(&self) -> Option<DatabaseConnection> {
+        let db = self.databases.get(self.active_db_index)?;
+        let env = self.active_env();
+        let scoped = bapu_core::env_vars::build_scoped_vars(&self.globals, &[], &env, None);
+        Some(bapu_core::env_vars::interpolate_database_connection(db, &scoped))
+    }
+
     pub fn run_sql_text(&mut self, raw_sql: String) {
+        self.run_sql_text_inner(raw_sql, false);
+    }
+
+    pub fn run_sql_text_confirmed(&mut self, raw_sql: String) {
+        self.run_sql_text_inner(raw_sql, true);
+    }
+
+    fn run_sql_text_inner(&mut self, raw_sql: String, bypass_safe_mode: bool) {
         if self.db_busy {
             return;
         }
-        let Some(db) = self.databases.get(self.active_db_index).cloned() else {
+        let Some(db) = self.resolved_active_db() else {
             self.last_query_result = Some(Err("No database connection selected.".into()));
             return;
         };
         let sql = bapu_core::db_sql_tools::bind_sql_params(&raw_sql, &self.sql_param_values);
+        if let Some(warn) = bapu_core::developer_tools::inspect_sql_safety(
+            &sql,
+            db.read_only,
+            db.safe_mode && !bypass_safe_mode,
+        ) {
+            if warn.kind == bapu_core::developer_tools::SqlRiskKind::ReadOnlyBlocked {
+                self.db_status = Some(warn.summary.clone());
+                self.last_query_result = Some(Err(warn.summary));
+                return;
+            }
+            self.pending_unsafe_sql = Some((warn, raw_sql, false));
+            return;
+        }
+
         self.revert_grid_changes();
         self.selected_grid_row = 0;
         self.grid_table_name = detect_single_table(&sql);
@@ -1244,7 +1328,7 @@ impl BapuApp {
         let db_name = db.name.clone();
         let sql_preview: String = sql.lines().next().unwrap_or("").chars().take(80).collect();
         let tx = self.events_tx.clone();
-        self.runtime.spawn(async move {
+        let handle = self.runtime.spawn(async move {
             let driver = bapu_core::db::shared_driver_for(db.kind);
             let result = driver.query(&db, &sql).await.map_err(|e| e.to_string());
             let history_entry = HistoryItem {
@@ -1260,6 +1344,7 @@ impl BapuApp {
                 history_entry,
             });
         });
+        self.active_db_task = Some(handle.abort_handle());
     }
 
     pub fn select_and_query_table(&mut self, table_name: &str) {
@@ -1287,19 +1372,41 @@ impl BapuApp {
     }
 
     pub fn run_sql_script(&mut self) {
+        self.run_sql_script_inner(false);
+    }
+
+    pub fn run_sql_script_confirmed(&mut self) {
+        self.run_sql_script_inner(true);
+    }
+
+    fn run_sql_script_inner(&mut self, bypass_safe_mode: bool) {
         if self.db_busy {
             return;
         }
-        let Some(db) = self.databases.get(self.active_db_index).cloned() else {
+        let Some(db) = self.resolved_active_db() else {
             return;
         };
         let raw = self.active_sql().to_string();
         let script = bapu_core::db_sql_tools::bind_sql_params(&raw, &self.sql_param_values);
+        if let Some(warn) = bapu_core::developer_tools::inspect_sql_safety(
+            &script,
+            db.read_only,
+            db.safe_mode && !bypass_safe_mode,
+        ) {
+            if warn.kind == bapu_core::developer_tools::SqlRiskKind::ReadOnlyBlocked {
+                self.db_status = Some(warn.summary.clone());
+                self.last_query_result = Some(Err(warn.summary));
+                return;
+            }
+            self.pending_unsafe_sql = Some((warn, raw, true));
+            return;
+        }
+
         self.db_busy = true;
         let db_name = db.name.clone();
         let preview: String = script.lines().next().unwrap_or("Script").chars().take(80).collect();
         let tx = self.events_tx.clone();
-        self.runtime.spawn(async move {
+        let handle = self.runtime.spawn(async move {
             let driver = bapu_core::db::shared_driver_for(db.kind);
             let result = bapu_core::db_sql_tools::execute_sql_script(&*driver, &db, &script, true)
                 .await
@@ -1318,6 +1425,7 @@ impl BapuApp {
                 history_entry,
             });
         });
+        self.active_db_task = Some(handle.abort_handle());
     }
 
     pub fn execute_ddl_and_refresh_schema(&mut self, ddl: String) {
@@ -1593,34 +1701,68 @@ impl BapuApp {
         if self.db_busy {
             return;
         }
-        let Some(db) = self.databases.get(self.active_db_index).cloned() else {
+        let Some(db) = self.resolved_active_db() else {
             self.db_status = Some("No database connection selected.".into());
             return;
         };
         self.db_busy = true;
         let tx = self.events_tx.clone();
-        self.runtime.spawn(async move {
+        let handle = self.runtime.spawn(async move {
             let driver = bapu_core::db::shared_driver_for(db.kind);
             let result = driver.test_connection(&db).await.map_err(|e| e.to_string());
             let _ = tx.send(AsyncEvent::ConnectionTest(result));
         });
+        self.active_db_task = Some(handle.abort_handle());
     }
 
     pub fn load_active_schema(&mut self) {
         if self.db_busy {
             return;
         }
-        let Some(db) = self.databases.get(self.active_db_index).cloned() else {
+        let Some(db) = self.resolved_active_db() else {
             return;
         };
         self.db_busy = true;
         let db_id = db.id.clone();
         let tx = self.events_tx.clone();
-        self.runtime.spawn(async move {
+        let handle = self.runtime.spawn(async move {
             let driver = bapu_core::db::shared_driver_for(db.kind);
             let result = driver.get_schema(&db).await.map_err(|e| e.to_string());
             let _ = tx.send(AsyncEvent::SchemaLoaded { db_id, result });
         });
+        self.active_db_task = Some(handle.abort_handle());
+    }
+
+    pub fn cancel_active_db_task(&mut self) {
+        if let Some(handle) = self.active_db_task.take() {
+            handle.abort();
+        }
+        self.db_busy = false;
+        self.db_status = Some("Active database operation cancelled.".into());
+    }
+
+    pub fn generate_api_from_active_schema(&mut self) {
+        let Some(db) = self.databases.get(self.active_db_index).cloned() else {
+            return;
+        };
+        if db.tables.is_empty() {
+            self.db_status = Some("Load/refresh database schema first before generating an API collection.".into());
+            return;
+        }
+        let col = bapu_core::developer_tools::generate_api_collection_from_schema(
+            &db.name,
+            &db.tables,
+            "{{BASE_URL}}",
+        );
+        let req_count = col.requests.len();
+        let first_req = col.requests.first().cloned();
+        self.collections.push(col);
+        if let Some(req) = first_req {
+            self.open_request_tab(req);
+        }
+        self.tab = Tab::Api;
+        self.db_status = Some(format!("Generated CRUD API collection ({req_count} requests + mock examples)."));
+        self.persist();
     }
 
     pub fn run_ai_copilot(&mut self) {
@@ -1814,11 +1956,13 @@ impl BapuApp {
                     history_entry,
                 } => {
                     self.db_busy = false;
+                    self.active_db_task = None;
                     self.push_history(history_entry);
                     self.last_query_result = Some(result);
                 }
                 AsyncEvent::ConnectionTest(result) => {
                     self.db_busy = false;
+                    self.active_db_task = None;
                     if result.is_ok() {
                         if let Some(db) = self.databases.get_mut(self.active_db_index) {
                             db.is_connected = true;
@@ -1831,6 +1975,7 @@ impl BapuApp {
                 }
                 AsyncEvent::SchemaLoaded { db_id, result } => {
                     self.db_busy = false;
+                    self.active_db_task = None;
                     match result {
                         Ok(tables) => {
                             if let Some(db) = self.databases.iter_mut().find(|d| d.id == db_id) {
@@ -1848,6 +1993,7 @@ impl BapuApp {
                 }
                 AsyncEvent::PlaygroundSeeded { db } => {
                     self.db_busy = false;
+                    self.active_db_task = None;
                     self.databases.push(db);
                     self.active_db_index = self.databases.len() - 1;
                     *self.active_sql_mut() = "SELECT * FROM \"users\" LIMIT 25;".into();
@@ -1861,6 +2007,7 @@ impl BapuApp {
                 }
                 AsyncEvent::BatchMutationCompleted(result) => {
                     self.db_busy = false;
+                    self.active_db_task = None;
                     match result {
                         Ok(batch) => {
                             let n = batch.results.len();
@@ -1893,6 +2040,7 @@ impl BapuApp {
                     history_entry,
                 } => {
                     self.db_busy = false;
+                    self.active_db_task = None;
                     self.push_history(history_entry);
                     match result {
                         Ok(rep) => {
@@ -1914,6 +2062,7 @@ impl BapuApp {
                 }
                 AsyncEvent::DdlExecuted(res) => {
                     self.db_busy = false;
+                    self.active_db_task = None;
                     match res {
                         Ok(()) => {
                             self.table_designer_open = false;
@@ -2024,6 +2173,11 @@ impl BapuApp {
 
     pub fn persist(&self) {
         let _ = self.storage.save_collections(&self.collections);
+        let mut tabs_to_save = self.open_tabs.clone();
+        if let Some(slot) = tabs_to_save.get_mut(self.active_tab) {
+            *slot = self.active_request.clone();
+        }
+        let _ = self.storage.save_open_tabs(&tabs_to_save);
         let _ = self.storage.save_databases(&self.databases);
         let _ = self.storage.save_environments(&self.environments);
         let _ = self.storage.save_globals(&self.globals);

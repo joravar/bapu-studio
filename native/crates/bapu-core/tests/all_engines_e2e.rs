@@ -50,6 +50,7 @@ fn base_conn(kind: DbKind, uri: Option<String>, db: &str) -> DatabaseConnection 
         is_connected: false,
         is_demo_db: false,
         tables: vec![],
+        ..Default::default()
     }
 }
 

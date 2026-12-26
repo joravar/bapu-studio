@@ -1,0 +1,20 @@
+[package]
+name = "bapu-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Headless pure-Rust CLI runner for Bapu Studio API collections (CI/CD, JUnit XML, Postman/OpenAPI/Git-folder & .env support)."
+
+[[bin]]
+name = "bapu"
+path = "src/main.rs"
+
+[dependencies]
+bapu-core = { path = "../bapu-core" }
+anyhow = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli", "deflate"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

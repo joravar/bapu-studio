@@ -7,6 +7,7 @@ pub mod history_studio;
 pub mod runner_modals;
 pub mod secrets_studio;
 pub mod stream_studio;
+pub mod syntax;
 pub mod theme;
 pub mod widgets;
 
@@ -665,9 +666,11 @@ fn render_db_sidebar(app: &mut BapuApp, ui: &mut egui::Ui, pal: &theme::Palette)
                     ssh_password: None,
                     ssh_private_key: None,
                     ssh_passphrase: None,
+                    safe_mode: true,
                     is_connected: false,
                     is_demo_db: false,
                     tables: vec![],
+                    ..Default::default()
                 });
                 app.active_db_index = app.databases.len() - 1;
                 app.db_config_open = true;

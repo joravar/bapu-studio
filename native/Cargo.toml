@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/bapu-core",
     "crates/bapu-app",
+    "crates/bapu-cli",
 ]
 
 [workspace.package]

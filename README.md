@@ -82,6 +82,21 @@ Standalone native binaries are published on [GitHub Releases (`v2.0.3`)](https:/
 * **Scoped Variables, Cookie Jar & Air-Gapped JS Scripting**: `Iteration > Environment > Collection > Global > Dynamic` (`{{$guid}}`, `{{$timestamp}}`, `{{$randomEmail}}`, etc.), RFC-6265 domain/path Cookie Jar, sandboxed `boa_engine` JS scripts (`bapu.*` / `pm.*` + `setNextRequest`), and **0ms Smart Assertion Generator**.
 * **Collection Runner, Local Mock Server, 8-Language Codegen & Spec I/O**: Data-driven CSV/JSON Collection Runner with `avg`/`p95` latency metrics, local HTTP Mock Server from saved response examples, 8-language client code generator (`cURL`, `Rust reqwest`, `Python`, `JS fetch`, `Go`, `Java`, `C#`, `PHP`), and lossless **OpenAPI 3.0/3.1**, **HAR 1.2**, **Postman v2.1**, **cURL**, **Markdown API Docs**, and **1-file-per-request Git folder sync**.
 
+### ✨ Developer Power Features (v2.1+)
+
+Engineered from developer workflows across Postman, Bruno, Yaak, Hoppscotch, TablePlus, DataGrip, and DBeaver — all 100% pure Rust and offline-first:
+
+* **🖥️ Headless CI/CD CLI Runner (`bapu`)**: Pure-Rust zero-Node replacement for Newman (`bapu-cli`) supporting Git-synced folders, Bapu JSON, Postman v2.1, and OpenAPI 3.x specs, `.env` or JSON environments, CSV/JSON data-driven iterations, and native **JUnit XML** + **JSON** test reports (`bapu run ./collection --env .env --junit report.xml` & `bapu convert ... --to openapi|postman|markdown`).
+* **✅ No-Code Assertions & Declarative Response Chaining**: Visually assert `status`, `timeMs`, `sizeBytes`, `header.<name>`, and `$.json.path[0]` rules alongside sandboxed JS tests, and automatically chain response values (`$.access_token -> AUTH_TOKEN`) into your active environment without writing boilerplate scripts.
+* **🔍 API Response Diff Viewer**: Pin any response as a baseline (or diff against saved Examples) with a color-coded line-by-line diff view to spot regressions instantly.
+* **🎨 Fast Native Syntax Highlighting**: Zero-dependency `egui::text::LayoutJob` syntax highlighting for **SQL**, **JSON** (request bodies & responses), and **JavaScript** (pre-request & test scripts) in both Dark and Light modes.
+* **🧠 Schema-Aware SQL Autocomplete**: Instant table, alias column (`u.email`), and foreign-key `JOIN ... ON` completion chips driven by your introspected database schema.
+* **🛡️ Production Safety Guardrails & Query Cancel**: Color-coded Database Environment Tags (`LOCAL`, `DEV`, `STAGING`, `PROD` with crimson banner), **Read-Only Mode** (blocks writes/DDL/grid commits), **Safe Mode** confirmation modal before `DROP`, `TRUNCATE`, `ALTER ... DROP`, or unfiltered `DELETE`/`UPDATE`, and one-click **Cancel (`■`)** for running queries.
+* **🔗 Environment-Linked DB Connections**: Use `{{ENV_VAR}}` templates directly inside database hosts, ports, usernames, passwords, URIs, and SSH jump hosts so switching environments switches both API and Database targets seamlessly.
+* **⚡ One-Click Database Schema → REST CRUD API Generator**: Turn any introspected database table set into a ready-to-run REST API Collection (`GET` list/by-id, `POST`, `PUT`, `DELETE`) complete with path params, JSON bodies, declarative assertions, and saved Mock Server examples.
+* **🌐 Corporate Proxy & Custom Root CA PEM**: Per-request HTTP/HTTPS proxy URL (`http://127.0.0.1:8080` or `{{HTTP_PROXY}}`) and custom PEM Root CA certificates for internal PKI / mTLS environments.
+* **📄 `.env` Import/Export & Side-by-Side Environment Diff Matrix**: Import `.env` files with automatic secret detection, export redacted `.env.example` templates, compare variable values across all environments in a single matrix, and keep open API tabs (with unsaved `•` dirty indicators) persisted across restarts.
+
 ---
 
 ## 🗄️ 33 Supported Database Engines
@@ -116,19 +131,20 @@ Standalone native binaries are published on [GitHub Releases (`v2.0.3`)](https:/
 
 ## 📊 Feature Comparison
 
-| Capability | Postman | DBeaver PRO / CE | TablePlus | **Bapu Studio v2.0 (OSS)** |
-| :--- | :---: | :---: | :---: | :---: |
-| **Runtime Architecture** | Electron + Cloud | Java / Eclipse JVM | Native | **100% Pure Rust (`egui` / `eframe`)** |
-| **Binary Footprint** | ~400 MB+ | ~250 MB+ (with JRE) | ~90 MB | **~44 MB Single Native Binary** |
-| **100% Offline-First / Zero Telemetry** | ❌ | ✅ (CE) | ✅ | **✅ 100% Local + Zero Telemetry** |
-| **Unified API Client + Database IDE** | ❌ (API only) | ❌ (DB only) | ❌ (DB only) | **✅ Unified Cockpit** |
-| **Database Engines Supported** | N/A | SQL + NoSQL (PRO) | ~15 | **✅ 33 Engines (SQL, OLAP, NoSQL, ODBC)** |
-| **Interactive ERD + Schema/Data Diff** | N/A | ✅ (Diff in PRO) | ❌ | **✅ Built-in Free & Open Source** |
-| **Collection Runner + Local Mock Server** | ✅ (Runner gated) | N/A | N/A | **✅ Unlimited Local Runner & Mock** |
-| **OS-Keychain Secrets Vault** | ⚠️ Cloud Vault | ⚠️ Master Password | ✅ | **✅ Native OS Keychain (`keyring`)** |
-| **WebSocket & SSE Stream Studio** | ⚠️ Separate | ❌ | ❌ | **✅ Dedicated Live Stream Studio** |
-| **Local Ollama + BYOK AI Copilot** | ❌ Cloud Postbot | ⚠️ Add-on | ❌ | **✅ Local Ollama + OpenAI/Anthropic** |
-| **License** | Proprietary | Apache 2.0 / Commercial | Proprietary | **Open Source (`AGPL-3.0-or-later`)** |
+| Capability | Postman | Bruno / Yaak | DBeaver PRO / CE | TablePlus | **Bapu Studio (OSS)** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Runtime Architecture** | Electron + Cloud | Electron / Tauri | Java / Eclipse JVM | Native | **100% Pure Rust (`egui` / `eframe`)** |
+| **Binary Footprint** | ~400 MB+ | ~120–250 MB | ~250 MB+ (with JRE) | ~90 MB | **~44 MB Single Native Binary** |
+| **100% Offline-First / Zero Telemetry** | ❌ | ✅ | ✅ (CE) | ✅ | **✅ 100% Local + Zero Telemetry** |
+| **Unified API Client + Database IDE** | ❌ (API only) | ❌ (API only) | ❌ (DB only) | ❌ (DB only) | **✅ Unified Cockpit (+ Schema → API CRUD)** |
+| **Database Engines Supported** | N/A | N/A | SQL + NoSQL (PRO) | ~15 | **✅ 33 Engines + Safe Mode / Prod Tags** |
+| **Interactive ERD + Schema/Data Diff** | N/A | N/A | ✅ (Diff in PRO) | ❌ | **✅ Built-in Free & Open Source** |
+| **No-Code Assertions, Chaining & Response Diff** | ⚠️ Partial | ✅ | N/A | N/A | **✅ Visual Asserts + Chaining + Diff** |
+| **Headless CI/CD CLI (JUnit XML)** | Newman (Node) | `bru` (Node) | N/A | N/A | **✅ Pure-Rust `bapu` CLI (Zero Node)** |
+| **OS-Keychain Vault + `.env` Diff Matrix** | ⚠️ Cloud Vault | ⚠️ Partial | ⚠️ Master Password | ✅ | **✅ Native OS Keychain + `.env` Matrix** |
+| **WebSocket & SSE Stream Studio** | ⚠️ Separate | ⚠️ Partial | ❌ | ❌ | **✅ Dedicated Live Stream Studio** |
+| **Local Ollama + BYOK AI Copilot** | ❌ Cloud Postbot | ❌ | ⚠️ Add-on | ❌ | **✅ Local Ollama + OpenAI/Anthropic** |
+| **License** | Proprietary | MIT / Commercial | Apache 2.0 / Commercial | Proprietary | **Open Source (`AGPL-3.0-or-later`)** |
 
 ---
 
@@ -138,7 +154,7 @@ Standalone native binaries are published on [GitHub Releases (`v2.0.3`)](https:/
 * **Rust stable toolchain** (`1.82+`, via [rustup.rs](https://rustup.rs))
 * **Linux only**: `sudo apt-get install -y pkg-config cmake libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev libdbus-1-dev`
 
-### Build, Test & Run Native Desktop App
+### Build, Test & Run Native Desktop App + CLI
 ```bash
 git clone https://github.com/joravar/bapu-studio.git
 cd bapu-studio/native
@@ -146,8 +162,14 @@ cd bapu-studio/native
 # Run all unit, protocol, Postman parity, DBeaver parity, and UI tests
 cargo test --workspace
 
-# Launch Bapu Studio in optimized release mode
+# Launch Bapu Studio desktop cockpit in optimized release mode
 cargo run --release -p bapu-app
+
+# Run a collection headlessly in CI/CD with .env secrets and JUnit XML reporting
+cargo run --release -p bapu-cli -- run ./my-collection --env .env --junit test-results.xml
+
+# Convert a collection to OpenAPI 3.0, Postman v2.1, or Markdown API docs
+cargo run --release -p bapu-cli -- convert ./my-collection --to openapi --out openapi.json
 ```
 
 ---

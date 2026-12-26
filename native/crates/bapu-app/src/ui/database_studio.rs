@@ -64,6 +64,9 @@ pub fn connection_for_kind(kind: DbKind) -> DatabaseConnection {
         ssh_password: None,
         ssh_private_key: None,
         ssh_passphrase: None,
+        env_tag: bapu_core::types::DbEnvTag::Local,
+        read_only: false,
+        safe_mode: true,
         is_connected: false,
         is_demo_db: false,
         tables: vec![],
@@ -166,14 +169,88 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
 
     render_connection_modal(app, ui);
 
+    // Safe Mode Confirmation Modal (for DROP / TRUNCATE / unfiltered DELETE or UPDATE)
+    if let Some((warn, pending_sql, is_script)) = app.pending_unsafe_sql.clone() {
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("⚠ Safe Mode — Destructive SQL Confirmation")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .fixed_size(vec2(500.0, 200.0))
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new(&warn.summary)
+                        .size(13.0)
+                        .strong()
+                        .color(pal.accent_rose),
+                );
+                ui.add_space(6.0);
+                Frame::none()
+                    .fill(pal.bg_console)
+                    .stroke(Stroke::new(1.0_f32, pal.accent_rose.gamma_multiply(0.5)))
+                    .rounding(Rounding::same(6.0_f32))
+                    .inner_margin(Margin::same(8.0_f32))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(&warn.statement_preview)
+                                .monospace()
+                                .size(11.5)
+                                .color(pal.text_main),
+                        );
+                    });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Execute Anyway")
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(pal.accent_rose),
+                        )
+                        .clicked()
+                    {
+                        confirm = true;
+                    }
+                });
+            });
+        if cancel {
+            app.pending_unsafe_sql = None;
+            app.db_status = Some("Execution cancelled by Safe Mode.".into());
+        } else if confirm {
+            app.pending_unsafe_sql = None;
+            if is_script {
+                app.run_sql_script_confirmed();
+            } else {
+                app.run_sql_text_confirmed(pending_sql);
+            }
+        }
+    }
+
     // Active Connection Header Banner Card + DBeaver Power Tool Strip
     let mut open_cfg = false;
     let mut delete_active_db = false;
     let mut do_test = false;
     let mut do_schema = false;
     let mut open_health = false;
+    let mut do_gen_api = false;
     if let Some(db) = app.databases.get(app.active_db_index) {
-        compact_card_frame(&pal).show(ui, |ui| {
+        let env_color = match db.env_tag {
+            bapu_core::types::DbEnvTag::Production => pal.accent_rose,
+            bapu_core::types::DbEnvTag::Staging => pal.accent_amber,
+            bapu_core::types::DbEnvTag::Dev => pal.accent_cyan,
+            bapu_core::types::DbEnvTag::Local => pal.text_dim,
+        };
+        let mut header_frame = compact_card_frame(&pal);
+        if db.env_tag == bapu_core::types::DbEnvTag::Production {
+            header_frame = header_frame.stroke(Stroke::new(1.6_f32, pal.accent_rose));
+        }
+        header_frame.show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::Image::new(db_logo(db.kind))
@@ -189,7 +266,11 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                                 .strong()
                                 .color(pal.text_main),
                         );
+                        badge_pill(ui, db.env_tag.label(), env_color);
                         badge_pill(ui, db_brand_name(db.kind), db_accent(db.kind));
+                        if db.read_only {
+                            badge_pill(ui, "READ-ONLY", pal.accent_amber);
+                        }
                         if db.is_connected {
                             badge_pill(ui, "CONNECTED", pal.accent_emerald);
                         }
@@ -243,6 +324,13 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                     }
                     ui.separator();
                     if ui
+                        .small_button("⚡ API CRUD")
+                        .on_hover_text("Generate a REST CRUD Collection + Mock Examples directly from this schema")
+                        .clicked()
+                    {
+                        do_gen_api = true;
+                    }
+                    if ui
                         .small_button("Health")
                         .on_hover_text("Server Health & Active Sessions")
                         .clicked()
@@ -293,6 +381,9 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
     }
     if do_schema {
         app.load_active_schema();
+    }
+    if do_gen_api {
+        app.generate_api_from_active_schema();
     }
     if open_health {
         app.db_admin_open = true;
@@ -419,13 +510,77 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
         });
 
         ui.add_space(4.0);
+        let dark_mode = app.dark_mode;
+        let mut sql_layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+            let job = crate::ui::syntax::highlight_code(
+                text,
+                crate::ui::syntax::SyntaxLang::Sql,
+                dark_mode,
+                wrap_width,
+            );
+            ui.fonts(|f| f.layout_job(job))
+        };
         ui.add(
             egui::TextEdit::multiline(app.active_sql_mut())
                 .code_editor()
                 .desired_rows(4)
+                .layouter(&mut sql_layouter)
                 .hint_text("SELECT * FROM users WHERE plan = :plan LIMIT 25;   -- Ctrl+Enter: Run | Alt+X: Run Script")
                 .desired_width(ui.available_width()),
         );
+
+        // Schema-Aware SQL Autocomplete Bar (Tables, Columns, Aliases & FK JOINs)
+        let active_tables = app
+            .databases
+            .get(app.active_db_index)
+            .map(|d| d.tables.clone())
+            .unwrap_or_default();
+        let completions = bapu_core::developer_tools::suggest_sql_completions(
+            app.active_sql(),
+            &active_tables,
+            6,
+        );
+        if !completions.is_empty() {
+            ui.add_space(3.0);
+            let mut chosen_insert: Option<String> = None;
+            ui.horizontal_wrapped(|ui| {
+                badge_pill(ui, "COMPLETE", pal.accent_violet);
+                for comp in &completions {
+                    let chip_col = match comp.kind {
+                        "JOIN" => pal.accent_emerald,
+                        "TABLE" => pal.accent_cyan,
+                        "COL" => pal.accent_amber,
+                        _ => pal.accent_primary,
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("[{}] {}", comp.kind, comp.label))
+                                    .monospace()
+                                    .size(10.8)
+                                    .color(chip_col),
+                            )
+                            .fill(pal.bg_app),
+                        )
+                        .on_hover_text(&comp.detail)
+                        .clicked()
+                    {
+                        chosen_insert = Some(comp.insert_text.clone());
+                    }
+                }
+            });
+            if let Some(ins) = chosen_insert {
+                let buf = app.active_sql_mut();
+                // Replace only the trailing partial word (preserving `alias.` prefix if present)
+                let cut = buf
+                    .rfind(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | ';' | '=' | '.'))
+                    .map(|idx| idx + 1)
+                    .unwrap_or(0);
+                buf.truncate(cut);
+                buf.push_str(&ins);
+                buf.push(' ');
+            }
+        }
 
         // Dynamic `:param` / `${param}` Parameter Bar (just like DBeaver!)
         let detected_params = extract_sql_params(app.active_sql());
@@ -457,6 +612,20 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
             .clicked()
             {
                 app.run_active_query();
+            }
+
+            if app.db_busy
+                && ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("■ Cancel").strong().color(pal.accent_rose),
+                        )
+                        .fill(pal.accent_rose.gamma_multiply(0.15)),
+                    )
+                    .on_hover_text("Abort the running database query")
+                    .clicked()
+            {
+                app.cancel_active_db_task();
             }
 
             if ui
@@ -1561,6 +1730,45 @@ fn render_connection_modal(app: &mut BapuApp, ui: &mut egui::Ui) {
                                 .desired_width(ui.available_width()),
                         );
                     });
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Environment Tag:").size(11.5).strong());
+                        for tag in bapu_core::types::DbEnvTag::ALL {
+                            let tag_col = match tag {
+                                bapu_core::types::DbEnvTag::Production => pal.accent_rose,
+                                bapu_core::types::DbEnvTag::Staging => pal.accent_amber,
+                                bapu_core::types::DbEnvTag::Dev => pal.accent_cyan,
+                                bapu_core::types::DbEnvTag::Local => pal.text_muted,
+                            };
+                            if ui
+                                .selectable_label(
+                                    db.env_tag == tag,
+                                    RichText::new(tag.label()).strong().size(11.0).color(tag_col),
+                                )
+                                .clicked()
+                            {
+                                db.env_tag = tag;
+                                if tag == bapu_core::types::DbEnvTag::Production {
+                                    db.safe_mode = true;
+                                }
+                            }
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut db.read_only, "Read-Only Mode (block writes & DDL)");
+                        ui.checkbox(
+                            &mut db.safe_mode,
+                            "Safe Mode (confirm DROP / TRUNCATE / unfiltered DELETE or UPDATE)",
+                        );
+                    });
+                    ui.label(
+                        RichText::new(
+                            "Tip: Host, Port, Database, User, Password & URI all support {{ENV_VAR}} from your active Environment.",
+                        )
+                        .size(10.8)
+                        .color(pal.text_dim),
+                    );
 
                     ui.add_space(6.0);
                     ui.checkbox(&mut db.ssl, "Require TLS / Custom Root CA / Mutual TLS (mTLS)");

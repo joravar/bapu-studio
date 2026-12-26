@@ -22,12 +22,29 @@ pub async fn send_request_with_cookies(
     mut cookie_jar: Option<&mut CookieJar>,
 ) -> Result<ApiResponse> {
     let custom_client;
-    let client = if !req.follow_redirects || !req.verify_tls || req.timeout_ms.is_some() {
+    let has_proxy = req.proxy_url.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_ca = req.ca_cert_pem.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let client = if !req.follow_redirects
+        || !req.verify_tls
+        || req.timeout_ms.is_some()
+        || has_proxy
+        || has_ca
+    {
         let mut cb = reqwest::Client::builder()
             .timeout(Duration::from_millis(req.timeout_ms.unwrap_or(30_000)))
             .danger_accept_invalid_certs(!req.verify_tls);
         if !req.follow_redirects {
             cb = cb.redirect(reqwest::redirect::Policy::none());
+        }
+        if let Some(proxy_str) = req.proxy_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let proxy = reqwest::Proxy::all(proxy_str)
+                .with_context(|| format!("invalid HTTP proxy URL: {proxy_str}"))?;
+            cb = cb.proxy(proxy);
+        }
+        if let Some(ca_pem) = req.ca_cert_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let cert = reqwest::Certificate::from_pem(ca_pem.as_bytes())
+                .context("invalid custom Root CA PEM certificate")?;
+            cb = cb.add_root_certificate(cert);
         }
         custom_client = cb.build().context("building custom HTTP client")?;
         &custom_client

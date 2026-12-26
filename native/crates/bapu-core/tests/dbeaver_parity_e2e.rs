@@ -51,6 +51,7 @@ fn make_conn(id: &str, kind: DbKind, url_or_db: &str, db_name: &str) -> Database
         is_connected: false,
         is_demo_db: false,
         tables: vec![],
+        ..Default::default()
     }
 }
 

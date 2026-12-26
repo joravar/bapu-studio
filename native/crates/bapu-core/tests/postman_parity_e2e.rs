@@ -727,6 +727,7 @@ async fn e2e_sqlite_driver_schema_queries_and_atomic_mutations() {
         is_connected: false,
         is_demo_db: false,
         tables: vec![],
+        ..Default::default()
     };
 
     let driver = driver_for(DbKind::Sqlite);
@@ -957,3 +958,141 @@ async fn e2e_ai_copilot_providers_and_git_collection_sync() {
     assert_eq!(reloaded.requests[0].path_params[0].value, "acme");
     assert_eq!(reloaded.requests[0].examples[0].status, 201);
 }
+
+#[tokio::test]
+async fn e2e_declarative_assertions_response_chaining_and_junit_xml() {
+    use bapu_core::types::{
+        ApiAssertion, AssertionOp, DatabaseConnection, DbKind, DbEnvTag, ResponseExtractor,
+    };
+
+    let port = spawn_test_http_server().await;
+    let client = reqwest::Client::new();
+
+    let col = Collection {
+        id: "c-v21".into(),
+        name: "Declarative Chaining Suite".into(),
+        description: None,
+        variables: vec![],
+        folder_path: None,
+        requests: vec![
+            ApiRequest {
+                id: "step-extract".into(),
+                name: "Step 1: Fetch & Extract".into(),
+                method: HttpMethod::GET,
+                url: format!("http://127.0.0.1:{port}/echo/token42"),
+                assertions: vec![
+                    ApiAssertion {
+                        id: "a1".into(),
+                        source: "status".into(),
+                        op: AssertionOp::Eq,
+                        expected: "200".into(),
+                        enabled: true,
+                    },
+                    ApiAssertion {
+                        id: "a2".into(),
+                        source: "$.path".into(),
+                        op: AssertionOp::Eq,
+                        expected: "/echo/token42".into(),
+                        enabled: true,
+                    },
+                    ApiAssertion {
+                        id: "a3".into(),
+                        source: "timeMs".into(),
+                        op: AssertionOp::Lt,
+                        expected: "5000".into(),
+                        enabled: true,
+                    },
+                ],
+                extractors: vec![ResponseExtractor {
+                    id: "ex1".into(),
+                    source: "$.path".into(),
+                    target_var: "CHAINED_PATH".into(),
+                    enabled: true,
+                }],
+                ..Default::default()
+            },
+            ApiRequest {
+                id: "step-use".into(),
+                name: "Step 2: Use Chained Var".into(),
+                method: HttpMethod::GET,
+                url: format!("http://127.0.0.1:{port}/downstream{{{{CHAINED_PATH}}}}"),
+                assertions: vec![ApiAssertion {
+                    id: "a4".into(),
+                    source: "$.path".into(),
+                    op: AssertionOp::Contains,
+                    expected: "/downstream/echo/token42".into(),
+                    enabled: true,
+                }],
+                ..Default::default()
+            },
+        ],
+    };
+
+    let env = Environment {
+        id: "env-chain".into(),
+        name: "CI".into(),
+        variables: vec![
+            KeyValuePair {
+                id: "v1".into(),
+                key: "DB_HOST".into(),
+                value: "db.staging.internal".into(),
+                enabled: true,
+                is_secret: None,
+            },
+            KeyValuePair {
+                id: "v2".into(),
+                key: "DB_PASS".into(),
+                value: "s3cr3t".into(),
+                enabled: true,
+                is_secret: Some(true),
+            },
+        ],
+    };
+
+    let mut jar = CookieJar::default();
+    let report = run_collection(
+        &client,
+        &col,
+        &env,
+        &[],
+        &mut jar,
+        &RunnerOptions {
+            iterations: 1,
+            delay_ms: 0,
+            data_rows: vec![],
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.total_requests, 2);
+    assert_eq!(report.passed_assertions, 4);
+    assert_eq!(report.failed_assertions, 0);
+    assert!(report
+        .updated_env
+        .variables
+        .iter()
+        .any(|v| v.key == "CHAINED_PATH" && v.value == "/echo/token42"));
+
+    let junit = bapu_core::developer_tools::format_runner_junit_xml(&report);
+    assert!(junit.contains("<testsuites"));
+    assert!(junit.contains("failures=\"0\""));
+    assert!(junit.contains("Step 2: Use Chained Var"));
+
+    // Verify DB connection env interpolation
+    let db = DatabaseConnection {
+        id: "db-env".into(),
+        name: "Staging PG".into(),
+        kind: DbKind::Postgres,
+        host: Some("{{DB_HOST}}".into()),
+        password: Some("{{DB_PASS}}".into()),
+        env_tag: DbEnvTag::Staging,
+        read_only: true,
+        ..Default::default()
+    };
+    let vars = bapu_core::env_vars::env_map(&env);
+    let resolved = bapu_core::env_vars::interpolate_database_connection(&db, &vars);
+    assert_eq!(resolved.host.as_deref(), Some("db.staging.internal"));
+    assert_eq!(resolved.password.as_deref(), Some("s3cr3t"));
+}
+
