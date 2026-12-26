@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "bapu-app"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "bapu-core",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "bapu-cli"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "bapu-core",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "bapu-core"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",

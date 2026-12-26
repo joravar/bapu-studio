@@ -1,38 +1,38 @@
-# ⚡ Bapu Studio v2.0 — Pure-Rust Native Open-Source Developer Cockpit
+# ⚡ Bapu Studio v2.1 — Pure-Rust Native Open-Source Developer Cockpit
 
 <div align="center">
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Native Rust CI](https://github.com/joravar/bapu-studio/actions/workflows/native-ci.yml/badge.svg)](https://github.com/joravar/bapu-studio/actions/workflows/native-ci.yml)
-[![Release: v2.0.3](https://img.shields.io/badge/Release-v2.0.3-emerald.svg)](https://github.com/joravar/bapu-studio/releases/tag/v2.0.3)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-informational.svg)](https://github.com/joravar/bapu-studio/releases/tag/v2.0.3)
+[![Release: v2.1.0](https://img.shields.io/badge/Release-v2.1.0-emerald.svg)](https://github.com/joravar/bapu-studio/releases/tag/v2.1.0)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-informational.svg)](https://github.com/joravar/bapu-studio/releases/tag/v2.1.0)
 [![Website](https://img.shields.io/badge/Website-Live-brightgreen.svg)](https://joravar.github.io/bapu-studio/)
 [![Sponsor](https://img.shields.io/badge/GitHub-Sponsor-pink.svg)](https://github.com/sponsors/joravar)
 
-**A 100% pure-Rust native desktop cockpit (`egui` / `eframe`) uniting a Postman-class API Studio, a 33-Engine DBeaver-class Database IDE, Real-Time WebSocket/SSE Streams, an OS-Keychain Secrets Vault, and a Local/BYOK AI Copilot — with zero Electron, zero Chromium, zero Node.js, and zero JVM.**
+**A 100% pure-Rust native desktop cockpit (`egui` / `eframe`) + headless CI/CD CLI (`bapu`) uniting a Postman-class API Studio, a 33-Engine DBeaver-class Database IDE, Real-Time WebSocket/SSE Streams, an OS-Keychain Secrets Vault, and a Local/BYOK AI Copilot — with zero Electron, zero Chromium, zero Node.js, and zero JVM.**
 
-[📦 Downloads](#-downloads) • [✨ What's New in v2.0.0](#-whats-new-in-v200) • [🗄️ 33 Database Engines](#️-33-supported-database-engines) • [📊 Feature Comparison](#-feature-comparison) • [🚀 Build from Source](#-quick-start-build-from-source) • [🔒 Security](#-security--privacy) • [💖 Sponsor](#-support--github-sponsors) • [📄 License](#-license)
+[📦 Downloads](#-downloads) • [✨ What's New in v2.1](#-developer-power-features-v21) • [🗄️ 33 Database Engines](#️-33-supported-database-engines) • [📊 Feature Comparison](#-feature-comparison) • [🚀 Build from Source](#-quick-start-build-from-source) • [🔒 Security](#-security--privacy) • [💖 Sponsor](#-support--github-sponsors) • [📄 License](#-license)
 
 </div>
 
 ---
 
-## 🌟 Why Bapu Studio v2.0?
+## 🌟 Why Bapu Studio?
 
 Developers shouldn't have to burn **2–4 GB of RAM** running an Electron API client alongside a Java/JVM database IDE just to test an HTTP endpoint, inspect a database schema, and manage `.env` secrets.
 
-**Bapu Studio v2.0** is a ground-up **pure-Rust native desktop rewrite** (~44 MB standalone binary, sub-second cold start, minimal idle RAM) engineered for **simplicity, speed, clean-room openness, and 100% local privacy**.
+**Bapu Studio** is a ground-up **pure-Rust native desktop cockpit & CLI** (~44 MB standalone binary, sub-second cold start, minimal idle RAM) engineered for **simplicity, speed, clean-room openness, and 100% local privacy**.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                     BAPU STUDIO v2.0 (NATIVE RUST)                                   │
+│                                     BAPU STUDIO v2.1 (NATIVE RUST)                                   │
 ├────────────────────────────────┬──────────────────────────────────┬──────────────────────────────────┤
-│         🚀 API STUDIO          │    🗄️ 33-ENGINE DATABASE IDE     │     🔐 SECRETS, STREAMS & AI     │
-│ • REST, GraphQL, Multipart, XML│ • Postgres, MSSQL, Oracle, MySQL │ • OS Keychain Vault (DPAPI/Mac)  │
-│ • OAuth2, AWS SigV4, JWT HS256 │ • Snowflake, BigQuery, ClickHouse│ • Multi-Scope + Dynamic {{$vars}}│
-│ • Air-Gapped Boa JS Assertions │ • Mongo, Redis, Cassandra, Neo4j │ • Live WebSocket & SSE Studio    │
-│ • CSV/JSON Runner & Mock Server│ • Interactive ERD & Table Design │ • Local Ollama + OpenAI/Anthropic│
-│ • OpenAPI 3, HAR 1.2, Postman  │ • Schema/Data Diff & Mock Seeder │ • 8-Lang Codegen & Git Dir Sync  │
+│         🚀 API STUDIO          │    🗄️ 33-ENGINE DATABASE IDE     │     🔐 SECRETS, CLI & AI         │
+│ • REST, GraphQL, Multipart, XML│ • Postgres, MSSQL, Oracle, MySQL │ • Pure-Rust Headless `bapu` CLI  │
+│ • OAuth2, AWS SigV4, JWT HS256 │ • Snowflake, BigQuery, ClickHouse│ • OS Keychain + `.env` Diff Grid │
+│ • No-Code Asserts + Chaining   │ • Mongo, Redis, Cassandra, Neo4j │ • Live WebSocket & SSE Studio    │
+│ • Response Diff + Proxy/CA PEM │ • Safe Mode, Prod Tags & Cancel  │ • Local Ollama + OpenAI/Anthropic│
+│ • Runner, Mock, OpenAPI & Git  │ • SQL Autocomplete + Schema→API  │ • 8-Lang Codegen & Git Dir Sync  │
 └────────────────────────────────┴──────────────────────────────────┴──────────────────────────────────┘
 ```
 
@@ -40,20 +40,22 @@ Developers shouldn't have to burn **2–4 GB of RAM** running an Electron API cl
 
 ## 📦 Downloads
 
-Standalone native binaries are published on [GitHub Releases (`v2.0.3`)](https://github.com/joravar/bapu-studio/releases/tag/v2.0.3) alongside `SHA256SUMS.txt`:
+Standalone native desktop & CLI binaries are published on [GitHub Releases (`v2.1.0`)](https://github.com/joravar/bapu-studio/releases/tag/v2.1.0) alongside `SHA256SUMS.txt`:
 
 | Operating System | Package | Format | Status |
 | :--- | :--- | :--- | :--- |
-| **🍏 macOS (Apple Silicon & Intel)** | [**Bapu-Studio-macos-arm64.dmg**](https://github.com/joravar/bapu-studio/releases/download/v2.0.3/Bapu-Studio-macos-arm64.dmg) <br> [Bapu-Studio-macos-arm64.zip](https://github.com/joravar/bapu-studio/releases/download/v2.0.3/Bapu-Studio-macos-arm64.zip) • [Intel x64 (.dmg)](https://github.com/joravar/bapu-studio/releases/download/v2.0.3/Bapu-Studio-macos-x64.dmg) | `.dmg` & `.zip` (`Bapu Studio.app`) | ✅ **Signed & Notarized by Apple** |
-| **🪟 Windows (x64)** | [**Bapu-Studio-Setup-x64.exe**](https://github.com/joravar/bapu-studio/releases/download/v2.0.3/Bapu-Studio-Setup-x64.exe) (installer) <br> [Bapu-Studio-Portable-x64.exe](https://github.com/joravar/bapu-studio/releases/download/v2.0.3/Bapu-Studio-Portable-x64.exe) (no install) <br> [bapu-studio-windows-x64.zip](https://github.com/joravar/bapu-studio/releases/download/v2.0.3/bapu-studio-windows-x64.zip) | `.exe` installer, portable `.exe`, `.zip` | ✅ Ready to run *(unsigned — see note below)* |
-| **🐧 Linux (x64)** | [**bapu-studio-linux-x64.tar.gz**](https://github.com/joravar/bapu-studio/releases/download/v2.0.3/bapu-studio-linux-x64.tar.gz) | `.tar.gz` | ✅ Ready to run |
+| **🍏 macOS (Apple Silicon & Intel)** | [**Bapu-Studio-macos-arm64.dmg**](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/Bapu-Studio-macos-arm64.dmg) <br> [Bapu-Studio-macos-arm64.zip](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/Bapu-Studio-macos-arm64.zip) • [Intel x64 (.dmg)](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/Bapu-Studio-macos-x64.dmg) | `.dmg` & `.zip` (`Bapu Studio.app`) | ✅ **Signed & Notarized by Apple** |
+| **🪟 Windows (x64)** | [**Bapu-Studio-Setup-x64.exe**](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/Bapu-Studio-Setup-x64.exe) (installer) <br> [Bapu-Studio-Portable-x64.exe](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/Bapu-Studio-Portable-x64.exe) (no install) <br> [bapu-studio-windows-x64.zip](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/bapu-studio-windows-x64.zip) | `.exe` installer, portable `.exe`, `.zip` | ✅ Ready to run *(unsigned — see note below)* |
+| **🐧 Linux (x64)** | [**bapu-studio-linux-x64.tar.gz**](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/bapu-studio-linux-x64.tar.gz) | `.tar.gz` | ✅ Ready to run |
+| **🖥️ Headless CI/CD CLI (`bapu`)** | [macOS arm64](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/bapu-cli-macos-arm64.tar.gz) • [macOS x64](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/bapu-cli-macos-x64.tar.gz) • [Linux x64](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/bapu-cli-linux-x64.tar.gz) • [Windows x64](https://github.com/joravar/bapu-studio/releases/download/v2.1.0/bapu-cli-windows-x64.zip) | Standalone `bapu` binary | ✅ Zero-Node CI/CD Runner |
 
 > **Windows SmartScreen note:** macOS builds are signed and notarized by Apple; Windows builds are currently unsigned. Microsoft Defender SmartScreen will show an *"Unknown Publisher"* prompt on first launch — click **More info → Run anyway** to proceed.
 
 ---
 
-### Patch notes since v2.0.0
+### Release notes since v2.0.0
 
+* **v2.1.0** — Major developer-productivity release: standalone pure-Rust headless CI/CD CLI (`bapu` with JUnit XML & JSON reporting); no-code assertions & declarative response chaining (`$.token -> ENV_VAR`); color-coded API Response Diff viewer; native SQL/JSON/JS syntax highlighting; schema-aware SQL autocomplete (tables, alias columns, FK `JOIN`s); DB Environment Tags (`LOCAL`/`DEV`/`STAGING`/`PROD`), Read-Only Mode, Safe Mode confirmation modal, and active Query Cancel; `{{ENV_VAR}}` DB connection interpolation; one-click Database Schema → REST CRUD API generator; per-request HTTP Proxy & Custom Root CA PEM; `.env` import/export & side-by-side Environment Diff Matrix; persistent open API tabs with unsaved `•` indicators.
 * **v2.0.3** — Security & reliability hardening: OS keychain protection for request auth secrets, mTLS private keys, and credential-bearing DB URIs (plus Git-sync secret stripping); SSH `known_hosts` + TOFU host-key verification; MSSQL URL TLS validation by default; Boa JS sandbox loop/recursion limits; RFC 6265 Cookie Jar origin scoping; shared DB driver pool reuse & instant metadata row counts; live active tab labels & per-tab response preservation; full AGPLv3 `LICENSE` & dynamic macOS bundle versions.
 * **v2.0.2** — Postman-style multi-tab request editor (open several requests at once without losing unsaved edits); fixed the collection "+" button, which was saving whatever request was currently active into the collection instead of creating a new blank one.
 * **v2.0.1** — Added a Windows `Setup.exe` installer (NSIS-built, alongside the existing portable `.exe`); real hand-written release notes instead of a bare changelog link; fixed a macOS release build failure (ODBC was linking `libodbc` at compile time with no install step for it) and a Windows release build failure (NSIS isn't preinstalled on the runner image); added a direct "Import Bapu Studio JSON" option for collections already in the app's own format.

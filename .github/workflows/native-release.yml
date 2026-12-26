@@ -63,8 +63,8 @@ jobs:
         if: matrix.target != 'x86_64-apple-darwin'
         run: cargo test --workspace
 
-      - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }} -p bapu-app
+      - name: Build release binaries (desktop + CLI)
+        run: cargo build --release --target ${{ matrix.target }} -p bapu-app -p bapu-cli
 
       - name: Package & sign Windows release assets
         if: runner.os == 'Windows'
@@ -76,18 +76,22 @@ jobs:
           New-Item -ItemType Directory -Force -Path "../dist-assets" | Out-Null
           $exePath = "../dist-assets/Bapu-Studio-Portable-x64.exe"
           Copy-Item -Force "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" $exePath
+          $cliStage = Join-Path $env:RUNNER_TEMP "bapu-cli"
+          New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
+          $cliExe = Join-Path $cliStage "bapu.exe"
+          Copy-Item -Force "target/${{ matrix.target }}/release/bapu.exe" $cliExe
 
           # Windows code signing: set WIN_CSC_LINK (base64-encoded .pfx) and WIN_CSC_KEY_PASSWORD
           # as repo secrets once a code-signing certificate is available; until then this is a
           # no-op and we ship the same unsigned build as before (SmartScreen warning expected).
           if ($env:WIN_CSC_LINK -and $env:WIN_CSC_KEY_PASSWORD) {
-            Write-Host "Signing Bapu-Studio-Portable-x64.exe..."
+            Write-Host "Signing Windows desktop and CLI binaries..."
             $pfxPath = Join-Path $env:RUNNER_TEMP "bapu-signing.pfx"
             [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_CSC_LINK))
             $signtool = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
               Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1 -ExpandProperty FullName
             if ($signtool) {
-              & $signtool sign /f $pfxPath /p $env:WIN_CSC_KEY_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $exePath
+              & $signtool sign /f $pfxPath /p $env:WIN_CSC_KEY_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $exePath $cliExe
               if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
             } else {
               Write-Warning "signtool.exe not found on this runner; shipping unsigned build."
@@ -98,6 +102,7 @@ jobs:
           }
 
           Compress-Archive -Path $exePath -DestinationPath "../dist-assets/bapu-studio-windows-x64.zip" -Force
+          Compress-Archive -Path $cliExe -DestinationPath "../dist-assets/bapu-cli-windows-x64.zip" -Force
 
       - name: Build Windows installer (Setup.exe, via NSIS)
         if: runner.os == 'Windows'
@@ -281,17 +286,29 @@ jobs:
             fi
           fi
 
+          # Package standalone headless CLI binary (`bapu`)
+          CLI_STAGE="$RUNNER_TEMP/bapu-cli"
+          rm -rf "$CLI_STAGE"
+          mkdir -p "$CLI_STAGE"
+          cp "target/${{ matrix.target }}/release/bapu" "$CLI_STAGE/bapu"
+          chmod +x "$CLI_STAGE/bapu"
+          if [ -n "$SIGN_IDENTITY" ]; then
+            codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$CLI_STAGE/bapu"
+          fi
+          tar -czf "../dist-assets/bapu-cli-${{ matrix.arch_slug }}.tar.gz" -C "$CLI_STAGE" bapu
+
       - name: Clean up temporary macOS signing keychain
         if: always() && runner.os == 'macOS'
         run: |
           rm -f "$RUNNER_TEMP/cert.p12"
           security delete-keychain "$RUNNER_TEMP/bapu-signing.keychain-db" 2>/dev/null || true
 
-      - name: Package Linux tar.gz
+      - name: Package Linux tar.gz (desktop + CLI)
         if: runner.os == 'Linux'
         run: |
           mkdir -p ../dist-assets
           tar -czf "../dist-assets/bapu-studio-linux-x64.tar.gz" -C "target/${{ matrix.target }}/release" "${{ matrix.bin_name }}"
+          tar -czf "../dist-assets/bapu-cli-linux-x64.tar.gz" -C "target/${{ matrix.target }}/release" bapu
 
       - name: Upload Release Artifact
         uses: actions/upload-artifact@v4
