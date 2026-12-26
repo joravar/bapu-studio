@@ -70,12 +70,13 @@ impl PostgresDriver {
         &self,
         config: &DatabaseConnection,
     ) -> Result<(sqlx::PgPool, Option<super::ssh_tunnel::SshTunnelGuard>)> {
+        let cache_key = super::pool_cache_key(config);
         if !config.ssh_enabled {
             if let Some(pool) = self
                 .pools
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .get(&config.id)
+                .get(&cache_key)
             {
                 return Ok((pool.clone(), None));
             }
@@ -90,7 +91,7 @@ impl PostgresDriver {
             self.pools
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(config.id.clone(), pool.clone());
+                .insert(cache_key, pool.clone());
         }
         Ok((pool, tunnel))
     }
@@ -358,12 +359,19 @@ impl DbDriver for PostgresDriver {
                 .collect();
 
             let row_count = if object_type == "TABLE" {
-                let qt = quote_pg_ident(&table_name);
-                sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*)::bigint FROM {qt}"))
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap_or(0)
-                    .max(0) as u64
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT GREATEST(COALESCE(c.reltuples::bigint, 0), 0) \
+                     FROM pg_class c \
+                     JOIN pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = 'public' AND c.relname = $1",
+                )
+                .bind(&table_name)
+                .fetch_optional(&pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                .max(0) as u64
             } else {
                 0
             };

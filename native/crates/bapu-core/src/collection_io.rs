@@ -22,8 +22,10 @@ pub fn import_native_collection(raw_json: &str) -> Result<Collection> {
     let mut col: Collection =
         serde_json::from_str(raw_json).context("not a valid Bapu Studio collection JSON")?;
     col.id = uuid::Uuid::new_v4().to_string();
+    col.folder_path = None;
     for req in &mut col.requests {
         req.id = uuid::Uuid::new_v4().to_string();
+        req.collection_id = Some(col.id.clone());
     }
     Ok(col)
 }

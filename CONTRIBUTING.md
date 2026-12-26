@@ -19,7 +19,7 @@ Before opening a new issue, please search existing [GitHub Issues](https://githu
 
 When filing a bug report, please include:
 * **Operating System:** (Windows 11, macOS Sequoia, Ubuntu 24.04, etc.)
-* **App Version:** (e.g., v1.0.0)
+* **App Version:** (e.g., v2.0.2)
 * **Steps to Reproduce:** Clear step-by-step instructions.
 * **Expected vs. Actual Behavior:** What did you expect to happen vs. what actually happened?
 * **Logs:** Any error output from the terminal (run the binary with `RUST_LOG=debug` for verbose logs).

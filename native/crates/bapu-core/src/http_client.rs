@@ -93,7 +93,7 @@ pub async fn send_request_with_cookies(
         }
         BodyType::Multipart => {
             let boundary = format!("----BapuStudioBoundary{}", uuid::Uuid::new_v4().simple());
-            let bytes = build_multipart_body(&boundary, &req.multipart_fields)?;
+            let bytes = build_multipart_body(&boundary, &req.multipart_fields).await?;
             (
                 Some(bytes),
                 Some(format!("multipart/form-data; boundary={boundary}")),
@@ -261,18 +261,60 @@ pub async fn send_request_with_cookies(
     })
 }
 
-/// Replaces `:param` or `{param}` segments in a URL path with enabled `path_params`.
+/// Replaces `:param` or `{param}` segments in a URL path with enabled `path_params`,
+/// operating strictly on whole path segments so `:id` never clobbers `:identity` or host/query.
 pub fn apply_path_params(raw_url: &str, path_params: &[crate::types::KeyValuePair]) -> String {
-    let mut out = raw_url.to_string();
-    for p in path_params.iter().filter(|p| p.enabled && !p.key.trim().is_empty()) {
-        let encoded: String = form_urlencoded::byte_serialize(p.value.as_bytes()).collect();
-        out = out.replace(&format!(":{}", p.key), &encoded);
-        out = out.replace(&format!("{{{}}}", p.key), &encoded);
+    let active: HashMap<&str, String> = path_params
+        .iter()
+        .filter(|p| p.enabled && !p.key.trim().is_empty())
+        .map(|p| {
+            let encoded: String = form_urlencoded::byte_serialize(p.value.as_bytes()).collect();
+            (p.key.as_str(), encoded)
+        })
+        .collect();
+    if active.is_empty() {
+        return raw_url.to_string();
     }
-    out
+
+    let (base_and_path, suffix) = match raw_url.find(['?', '#']) {
+        Some(idx) => (&raw_url[..idx], &raw_url[idx..]),
+        None => (raw_url, ""),
+    };
+
+    let (prefix, path) = if let Some(scheme_pos) = base_and_path.find("://") {
+        let after_scheme = scheme_pos + 3;
+        match base_and_path[after_scheme..].find('/') {
+            Some(slash) => (
+                &base_and_path[..after_scheme + slash],
+                &base_and_path[after_scheme + slash..],
+            ),
+            None => return raw_url.to_string(),
+        }
+    } else {
+        ("", base_and_path)
+    };
+
+    let replaced_path: String = path
+        .split('/')
+        .map(|seg| {
+            if let Some(name) = seg.strip_prefix(':') {
+                if let Some(val) = active.get(name) {
+                    return val.as_str();
+                }
+            } else if let Some(name) = seg.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                if let Some(val) = active.get(name) {
+                    return val.as_str();
+                }
+            }
+            seg
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+
+    format!("{prefix}{replaced_path}{suffix}")
 }
 
-/// Extracts `:param` path variable names from a URL template (ignoring `:port` numbers).
+/// Extracts `:param` and `{param}` path variable names from a URL template (ignoring `:port` numbers).
 pub fn extract_path_param_names(raw_url: &str) -> Vec<String> {
     let after_scheme = raw_url
         .split_once("://")
@@ -280,12 +322,15 @@ pub fn extract_path_param_names(raw_url: &str) -> Vec<String> {
         .unwrap_or(raw_url);
     let path_part = after_scheme
         .split_once('/')
-        .map(|(_, p)| p.split('?').next().unwrap_or(p))
+        .map(|(_, p)| p.split(['?', '#']).next().unwrap_or(p))
         .unwrap_or("");
 
     let mut names = Vec::new();
     for seg in path_part.split('/') {
-        if let Some(stripped) = seg.strip_prefix(':') {
+        let candidate = seg
+            .strip_prefix(':')
+            .or_else(|| seg.strip_prefix('{').and_then(|s| s.strip_suffix('}')));
+        if let Some(stripped) = candidate {
             if !stripped.is_empty()
                 && stripped.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                 && !names.iter().any(|n| n == stripped)
@@ -297,25 +342,33 @@ pub fn extract_path_param_names(raw_url: &str) -> Vec<String> {
     names
 }
 
-fn build_multipart_body(
+fn sanitize_disposition_value(s: &str) -> String {
+    s.replace(['\r', '\n'], "")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+}
+
+async fn build_multipart_body(
     boundary: &str,
     fields: &[crate::types::MultipartField],
 ) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     for f in fields.iter().filter(|f| f.enabled && !f.key.trim().is_empty()) {
+        let safe_name = sanitize_disposition_value(&f.key);
         buf.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         if f.is_file {
             let path = Path::new(f.value.trim());
-            let file_name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("upload.bin");
-            let file_bytes = std::fs::read(path)
+            let file_name = sanitize_disposition_value(
+                path.file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("upload.bin"),
+            );
+            let file_bytes = tokio::fs::read(path)
+                .await
                 .with_context(|| format!("reading multipart file {}", path.display()))?;
             buf.extend_from_slice(
                 format!(
-                    "Content-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n",
-                    f.key, file_name
+                    "Content-Disposition: form-data; name=\"{safe_name}\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
                 )
                 .as_bytes(),
             );
@@ -324,8 +377,8 @@ fn build_multipart_body(
         } else {
             buf.extend_from_slice(
                 format!(
-                    "Content-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
-                    f.key, f.value
+                    "Content-Disposition: form-data; name=\"{safe_name}\"\r\n\r\n{}\r\n",
+                    f.value
                 )
                 .as_bytes(),
             );
@@ -333,4 +386,38 @@ fn build_multipart_body(
     }
     buf.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::KeyValuePair;
+
+    #[test]
+    fn path_params_replace_whole_segments_only() {
+        let params = vec![
+            KeyValuePair {
+                id: "1".into(),
+                key: "id".into(),
+                value: "42".into(),
+                enabled: true,
+                is_secret: None,
+            },
+            KeyValuePair {
+                id: "2".into(),
+                key: "identity".into(),
+                value: "alice".into(),
+                enabled: true,
+                is_secret: None,
+            },
+        ];
+        assert_eq!(
+            apply_path_params("https://api.test:8080/users/:id/:identity?ref=:id", &params),
+            "https://api.test:8080/users/42/alice?ref=:id"
+        );
+        assert_eq!(
+            extract_path_param_names("https://api.test:8080/orgs/{org_id}/users/:id"),
+            vec!["org_id", "id"]
+        );
+    }
 }

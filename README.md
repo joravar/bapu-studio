@@ -135,7 +135,7 @@ Standalone native binaries are published on [GitHub Releases (`v2.0.2`)](https:/
 
 ### Prerequisites
 * **Rust stable toolchain** (`1.82+`, via [rustup.rs](https://rustup.rs))
-* **Linux only**: `sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev libdbus-1-dev unixodbc-dev`
+* **Linux only**: `sudo apt-get install -y pkg-config cmake libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev libdbus-1-dev`
 
 ### Build, Test & Run Native Desktop App
 ```bash

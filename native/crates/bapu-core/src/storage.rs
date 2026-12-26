@@ -4,17 +4,16 @@
 //! files are easy to back up, inspect, and (for collections) sync to a git-tracked folder --
 //! continuing the "git-friendly collection storage" feature from the Electron app.
 //!
-//! Anything secret-bearing is never written into these JSON files. `save_databases` and
-//! `save_environments` strip secret fields out to `crate::secrets` before serializing, and
-//! `load_databases`/`load_environments` rehydrate them back in after reading. A file on disk
-//! (or in a backup, or synced to cloud storage) therefore never contains a plaintext password,
-//! only a `"db:<id>:password"`-style reference that is meaningless without this machine's OS
-//! keychain.
+//! Anything secret-bearing is never written into these JSON files. `save_databases`,
+//! `save_collections`, `save_environments`, and `save_globals` route secret fields through
+//! `crate::secrets` (OS keychain) before serializing, and their corresponding `load_*` methods
+//! rehydrate them on read. `{{VARIABLE}}` placeholders are left intact so references remain
+//! portable.
 
 use crate::secrets;
 use crate::types::{
-    Collection, CookieEntry, DatabaseConnection, Environment, HistoryItem, KeyValuePair,
-    SqlScriptTab, SqlSnippet,
+    AuthConfig, Collection, CookieEntry, DatabaseConnection, Environment, HistoryItem,
+    KeyValuePair, SqlScriptTab, SqlSnippet,
 };
 use anyhow::{Context, Result};
 use std::fs;
@@ -29,6 +28,87 @@ impl Default for UiPrefs {
     fn default() -> Self {
         Self { dark_mode: true }
     }
+}
+
+/// Returns `true` if `s` is a `{{VAR}}` template reference rather than a raw secret value.
+pub(crate) fn is_template_placeholder(s: &str) -> bool {
+    let t = s.trim();
+    t.starts_with("{{") && t.ends_with("}}") && t.len() > 4
+}
+
+/// Returns `true` when a database connection string appears to embed a literal password/token.
+pub(crate) fn connection_string_has_credentials(cs: &str) -> bool {
+    if is_template_placeholder(cs) {
+        return false;
+    }
+    let lower = cs.to_ascii_lowercase();
+    if lower.contains("password=") || lower.contains("pwd=") {
+        return true;
+    }
+    // URI form: scheme://user:pass@host
+    if let Some((_, rest)) = cs.split_once("://") {
+        if let Some((authority, _)) = rest.split_once('@') {
+            if authority.contains(':') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Persists an optional secret to the OS keychain if non-empty (and not a `{{VAR}}` placeholder),
+/// or deletes any stale keychain entry when cleared. Returns `Ok(true)` if stored in keychain
+/// (meaning the caller should strip the plaintext value from disk JSON).
+fn sync_optional_secret(key: &str, value: Option<&str>) -> Result<bool> {
+    match value {
+        Some(v) if !v.is_empty() && !is_template_placeholder(v) => {
+            secrets::set_secret(key, v)
+                .with_context(|| format!("storing secret `{key}` in OS keychain"))?;
+            Ok(true)
+        }
+        _ => {
+            let _ = secrets::delete_secret(key);
+            Ok(false)
+        }
+    }
+}
+
+fn rehydrate_auth_config(req_id: &str, auth: &mut AuthConfig) {
+    let fields: [(&str, &mut Option<String>); 7] = [
+        ("token", &mut auth.token),
+        ("password", &mut auth.password),
+        ("api_key_value", &mut auth.api_key_value),
+        ("oauth_client_secret", &mut auth.oauth_client_secret),
+        ("aws_secret_key", &mut auth.aws_secret_key),
+        ("aws_session_token", &mut auth.aws_session_token),
+        ("jwt_secret", &mut auth.jwt_secret),
+    ];
+    for (name, slot) in fields {
+        if slot.is_none() {
+            if let Ok(val) = secrets::get_secret(&format!("req:{req_id}:{name}")) {
+                *slot = Some(val);
+            }
+        }
+    }
+}
+
+fn sanitize_auth_config(req_id: &str, auth: &mut AuthConfig) -> Result<()> {
+    let fields: [(&str, &mut Option<String>); 7] = [
+        ("token", &mut auth.token),
+        ("password", &mut auth.password),
+        ("api_key_value", &mut auth.api_key_value),
+        ("oauth_client_secret", &mut auth.oauth_client_secret),
+        ("aws_secret_key", &mut auth.aws_secret_key),
+        ("aws_session_token", &mut auth.aws_session_token),
+        ("jwt_secret", &mut auth.jwt_secret),
+    ];
+    for (name, slot) in fields {
+        let key = format!("req:{req_id}:{name}");
+        if sync_optional_secret(&key, slot.as_deref())? {
+            *slot = None;
+        }
+    }
+    Ok(())
 }
 
 pub struct Storage {
@@ -77,14 +157,69 @@ impl Storage {
         Ok(())
     }
 
-    // ---- Collections (no secrets live in a request's own fields today, so no stripping) ----
+    // ---- Collections (request auth secrets & secret collection variables routed through keychain) ----
 
     pub fn load_collections(&self) -> Result<Vec<Collection>> {
-        self.read_json("collections.json")
+        let mut collections: Vec<Collection> = self.read_json("collections.json")?;
+        for col in &mut collections {
+            for var in &mut col.variables {
+                if var.is_secret.unwrap_or(false) {
+                    if let Ok(real) = secrets::get_secret(&format!("col:{}:{}", col.id, var.key)) {
+                        var.value = real;
+                    }
+                }
+            }
+            for req in &mut col.requests {
+                rehydrate_auth_config(&req.id, &mut req.auth_config);
+            }
+        }
+        Ok(collections)
     }
 
     pub fn save_collections(&self, collections: &[Collection]) -> Result<()> {
-        self.write_json("collections.json", &collections)
+        let mut sanitized = Vec::with_capacity(collections.len());
+        for col in collections {
+            let mut clean_col = col.clone();
+            for var in &mut clean_col.variables {
+                if var.is_secret.unwrap_or(false) && !var.value.is_empty() {
+                    secrets::set_secret(&format!("col:{}:{}", col.id, var.key), &var.value)
+                        .with_context(|| {
+                            format!("storing collection secret `{}` in OS keychain", var.key)
+                        })?;
+                    var.value = String::new();
+                }
+            }
+            for req in &mut clean_col.requests {
+                sanitize_auth_config(&req.id, &mut req.auth_config)?;
+            }
+            sanitized.push(clean_col);
+        }
+        self.write_json("collections.json", &sanitized)
+    }
+
+    pub fn delete_request_secrets(&self, req_id: &str) {
+        for name in [
+            "token",
+            "password",
+            "api_key_value",
+            "oauth_client_secret",
+            "aws_secret_key",
+            "aws_session_token",
+            "jwt_secret",
+        ] {
+            let _ = secrets::delete_secret(&format!("req:{req_id}:{name}"));
+        }
+    }
+
+    pub fn delete_collection_secrets(&self, col: &Collection) {
+        for var in &col.variables {
+            if var.is_secret.unwrap_or(false) {
+                let _ = secrets::delete_secret(&format!("col:{}:{}", col.id, var.key));
+            }
+        }
+        for req in &col.requests {
+            self.delete_request_secrets(&req.id);
+        }
     }
 
     pub fn load_history(&self) -> Result<Vec<HistoryItem>> {
@@ -171,14 +306,21 @@ impl Storage {
         let mut clean = globals.to_vec();
         for var in &mut clean {
             if var.is_secret.unwrap_or(false) {
-                let _ = secrets::set_secret(&format!("global:{}", var.key), &var.value);
-                var.value = String::new();
+                if var.value.is_empty() {
+                    let _ = secrets::delete_secret(&format!("global:{}", var.key));
+                } else {
+                    secrets::set_secret(&format!("global:{}", var.key), &var.value)
+                        .with_context(|| {
+                            format!("storing global secret `{}` in OS keychain", var.key)
+                        })?;
+                    var.value = String::new();
+                }
             }
         }
         self.write_json("globals.json", &clean)
     }
 
-    // ---- Database connections (password + SSH secrets routed through the OS keychain) ----
+    // ---- Database connections (password, SSH, mTLS key, credential URIs routed through keychain) ----
 
     pub fn load_databases(&self) -> Result<Vec<DatabaseConnection>> {
         let mut dbs: Vec<DatabaseConnection> = self.read_json("databases.json")?;
@@ -187,6 +329,14 @@ impl Storage {
             db.ssh_password = secrets::get_secret(&format!("db:{}:ssh_password", db.id)).ok();
             db.ssh_passphrase = secrets::get_secret(&format!("db:{}:ssh_passphrase", db.id)).ok();
             db.ssh_private_key = secrets::get_secret(&format!("db:{}:ssh_private_key", db.id)).ok();
+            if db.ssl_client_key.is_none() {
+                db.ssl_client_key =
+                    secrets::get_secret(&format!("db:{}:ssl_client_key", db.id)).ok();
+            }
+            if db.connection_string.is_none() {
+                db.connection_string =
+                    secrets::get_secret(&format!("db:{}:connection_string", db.id)).ok();
+            }
         }
         Ok(dbs)
     }
@@ -194,33 +344,66 @@ impl Storage {
     pub fn save_databases(&self, databases: &[DatabaseConnection]) -> Result<()> {
         let mut sanitized: Vec<DatabaseConnection> = Vec::with_capacity(databases.len());
         for db in databases {
-            if let Some(pw) = &db.password {
-                let _ = secrets::set_secret(&format!("db:{}:password", db.id), pw);
-            }
-            if let Some(pw) = &db.ssh_password {
-                let _ = secrets::set_secret(&format!("db:{}:ssh_password", db.id), pw);
-            }
-            if let Some(p) = &db.ssh_passphrase {
-                let _ = secrets::set_secret(&format!("db:{}:ssh_passphrase", db.id), p);
-            }
-            if let Some(k) = &db.ssh_private_key {
-                let _ = secrets::set_secret(&format!("db:{}:ssh_private_key", db.id), k);
-            }
             let mut clean = db.clone();
-            clean.password = None;
-            clean.ssh_password = None;
-            clean.ssh_passphrase = None;
-            clean.ssh_private_key = None;
+            if sync_optional_secret(&format!("db:{}:password", db.id), db.password.as_deref())? {
+                clean.password = None;
+            }
+            if sync_optional_secret(
+                &format!("db:{}:ssh_password", db.id),
+                db.ssh_password.as_deref(),
+            )? {
+                clean.ssh_password = None;
+            }
+            if sync_optional_secret(
+                &format!("db:{}:ssh_passphrase", db.id),
+                db.ssh_passphrase.as_deref(),
+            )? {
+                clean.ssh_passphrase = None;
+            }
+            if sync_optional_secret(
+                &format!("db:{}:ssh_private_key", db.id),
+                db.ssh_private_key.as_deref(),
+            )? {
+                clean.ssh_private_key = None;
+            }
+            if sync_optional_secret(
+                &format!("db:{}:ssl_client_key", db.id),
+                db.ssl_client_key.as_deref(),
+            )? {
+                clean.ssl_client_key = None;
+            }
+            if let Some(cs) = db.connection_string.as_deref() {
+                if connection_string_has_credentials(cs) {
+                    secrets::set_secret(&format!("db:{}:connection_string", db.id), cs)
+                        .with_context(|| {
+                            format!(
+                                "storing credential-bearing connection string for `{}` in OS keychain",
+                                db.name
+                            )
+                        })?;
+                    clean.connection_string = None;
+                } else {
+                    let _ = secrets::delete_secret(&format!("db:{}:connection_string", db.id));
+                }
+            } else {
+                let _ = secrets::delete_secret(&format!("db:{}:connection_string", db.id));
+            }
             sanitized.push(clean);
         }
         self.write_json("databases.json", &sanitized)
     }
 
     pub fn delete_database_secrets(&self, id: &str) -> Result<()> {
-        let _ = secrets::delete_secret(&format!("db:{}:password", id));
-        let _ = secrets::delete_secret(&format!("db:{}:ssh_password", id));
-        let _ = secrets::delete_secret(&format!("db:{}:ssh_passphrase", id));
-        let _ = secrets::delete_secret(&format!("db:{}:ssh_private_key", id));
+        for field in [
+            "password",
+            "ssh_password",
+            "ssh_passphrase",
+            "ssh_private_key",
+            "ssl_client_key",
+            "connection_string",
+        ] {
+            let _ = secrets::delete_secret(&format!("db:{id}:{field}"));
+        }
         Ok(())
     }
 
@@ -246,12 +429,44 @@ impl Storage {
             let mut clean = env.clone();
             for var in &mut clean.variables {
                 if var.is_secret.unwrap_or(false) {
-                    let _ = secrets::set_secret(&format!("env:{}:{}", env.id, var.key), &var.value);
-                    var.value = String::new(); // never written to disk in plaintext
+                    if var.value.is_empty() {
+                        let _ = secrets::delete_secret(&format!("env:{}:{}", env.id, var.key));
+                    } else {
+                        secrets::set_secret(&format!("env:{}:{}", env.id, var.key), &var.value)
+                            .with_context(|| {
+                                format!(
+                                    "storing environment secret `{}` in OS keychain",
+                                    var.key
+                                )
+                            })?;
+                        var.value = String::new(); // never written to disk in plaintext
+                    }
                 }
             }
             sanitized.push(clean);
         }
         self.write_json("environments.json", &sanitized)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_template_placeholders_and_credential_connection_strings() {
+        assert!(is_template_placeholder("{{API_TOKEN}}"));
+        assert!(!is_template_placeholder("sk-live-secret-123"));
+        assert!(connection_string_has_credentials(
+            "postgres://alice:s3cr3t@db.internal:5432/prod"
+        ));
+        assert!(connection_string_has_credentials(
+            "Server=tcp:localhost,1433;User Id=sa;Password=MyPass123;Encrypt=true"
+        ));
+        assert!(connection_string_has_credentials(
+            "Driver={HDBODBC};ServerNode=host:30015;UID=SYSTEM;PWD=secret;"
+        ));
+        assert!(!connection_string_has_credentials("http://localhost:8123"));
+        assert!(!connection_string_has_credentials("{{DATABASE_URL}}"));
     }
 }

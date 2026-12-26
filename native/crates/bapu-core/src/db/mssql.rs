@@ -116,8 +116,10 @@ fn parse_mssql_url(raw: &str, fallback: &DatabaseConnection) -> Result<Config> {
     }
     if fallback.ssl {
         cfg.encryption(EncryptionLevel::Required);
-    }
-    if fallback.ssl_reject_unauthorized != Some(true) {
+        if fallback.ssl_reject_unauthorized == Some(false) {
+            cfg.trust_cert();
+        }
+    } else {
         cfg.trust_cert();
     }
     Ok(cfg)
@@ -426,10 +428,13 @@ impl DbDriver for MssqlDriver {
 
             let row_count = if object_type == "TABLE" {
                 let qt = quote_tsql_ident(&table_name);
-                match client
-                    .simple_query(format!("SELECT COUNT_BIG(*) FROM dbo.{qt}"))
-                    .await
-                {
+                let mut q = Query::new(
+                    "SELECT CAST(ISNULL(SUM(p.row_count), 0) AS BIGINT) \
+                     FROM sys.dm_db_partition_stats p \
+                     WHERE p.object_id = OBJECT_ID(@P1) AND p.index_id IN (0, 1)",
+                );
+                q.bind(format!("dbo.{qt}"));
+                match q.query(&mut client).await {
                     Ok(s) => s
                         .into_row()
                         .await

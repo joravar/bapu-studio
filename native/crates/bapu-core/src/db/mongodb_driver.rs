@@ -39,12 +39,13 @@ impl MongoDriver {
         &self,
         config: &DatabaseConnection,
     ) -> Result<(mongodb::Client, Option<super::ssh_tunnel::SshTunnelGuard>)> {
+        let cache_key = super::pool_cache_key(config);
         if !config.ssh_enabled {
             if let Some(client) = self
                 .clients
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .get(&config.id)
+                .get(&cache_key)
             {
                 return Ok((client.clone(), None));
             }
@@ -57,7 +58,7 @@ impl MongoDriver {
             self.clients
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(config.id.clone(), client.clone());
+                .insert(cache_key, client.clone());
         }
         Ok((client, tunnel))
     }

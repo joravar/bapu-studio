@@ -32,16 +32,35 @@ fn safe_file_id(id: &str) -> String {
         .collect()
 }
 
+fn strip_raw_secret(slot: &mut Option<String>) {
+    if let Some(v) = slot.as_deref() {
+        if !v.is_empty() && !crate::storage::is_template_placeholder(v) {
+            *slot = None;
+        }
+    }
+}
+
 pub fn write_collection_folder(folder: &Path, collection: &Collection) -> Result<()> {
     let requests_dir = folder.join("requests");
     fs::create_dir_all(&requests_dir)
         .with_context(|| format!("creating {}", requests_dir.display()))?;
 
     let request_order: Vec<String> = collection.requests.iter().map(|r| r.id.clone()).collect();
+    let clean_vars: Vec<KeyValuePair> = collection
+        .variables
+        .iter()
+        .cloned()
+        .map(|mut v| {
+            if v.is_secret.unwrap_or(false) && !crate::storage::is_template_placeholder(&v.value) {
+                v.value = String::new();
+            }
+            v
+        })
+        .collect();
     let manifest = CollectionManifest {
         name: collection.name.clone(),
         description: collection.description.clone(),
-        variables: collection.variables.clone(),
+        variables: clean_vars,
         request_order: request_order.clone(),
     };
     let manifest_json = format!("{}\n", serde_json::to_string_pretty(&manifest)?);
@@ -49,8 +68,17 @@ pub fn write_collection_folder(folder: &Path, collection: &Collection) -> Result
 
     let mut keep_files = HashSet::new();
     for req in &collection.requests {
+        let mut clean_req = req.clone();
+        strip_raw_secret(&mut clean_req.auth_config.token);
+        strip_raw_secret(&mut clean_req.auth_config.password);
+        strip_raw_secret(&mut clean_req.auth_config.api_key_value);
+        strip_raw_secret(&mut clean_req.auth_config.oauth_client_secret);
+        strip_raw_secret(&mut clean_req.auth_config.aws_secret_key);
+        strip_raw_secret(&mut clean_req.auth_config.aws_session_token);
+        strip_raw_secret(&mut clean_req.auth_config.jwt_secret);
+
         let filename = format!("{}.json", safe_file_id(&req.id));
-        let body = format!("{}\n", serde_json::to_string_pretty(req)?);
+        let body = format!("{}\n", serde_json::to_string_pretty(&clean_req)?);
         fs::write(requests_dir.join(&filename), body)?;
         keep_files.insert(filename);
     }

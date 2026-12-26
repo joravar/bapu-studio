@@ -71,12 +71,13 @@ impl MysqlDriver {
         &self,
         config: &DatabaseConnection,
     ) -> Result<(sqlx::MySqlPool, Option<super::ssh_tunnel::SshTunnelGuard>)> {
+        let cache_key = super::pool_cache_key(config);
         if !config.ssh_enabled {
             if let Some(pool) = self
                 .pools
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .get(&config.id)
+                .get(&cache_key)
             {
                 return Ok((pool.clone(), None));
             }
@@ -91,7 +92,7 @@ impl MysqlDriver {
             self.pools
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(config.id.clone(), pool.clone());
+                .insert(cache_key, pool.clone());
         }
         Ok((pool, tunnel))
     }
@@ -309,11 +310,18 @@ impl DbDriver for MysqlDriver {
             });
 
             let row_count = if object_type == "TABLE" {
-                sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM `{safe_name}`"))
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap_or(0)
-                    .max(0) as u64
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT CAST(COALESCE(table_rows, 0) AS SIGNED) \
+                     FROM information_schema.tables \
+                     WHERE table_schema = DATABASE() AND table_name = ?",
+                )
+                .bind(&table_name)
+                .fetch_optional(&pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+                .max(0) as u64
             } else {
                 0
             };

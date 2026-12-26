@@ -33,7 +33,7 @@ impl AiProvider {
         match self {
             AiProvider::Ollama => "llama3.2",
             AiProvider::OpenAi => "gpt-4o-mini",
-            AiProvider::Anthropic => "claude-3-5-sonnet-latest",
+            AiProvider::Anthropic => "claude-sonnet-4-6",
         }
     }
 

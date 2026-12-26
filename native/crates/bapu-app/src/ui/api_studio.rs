@@ -39,10 +39,11 @@ fn render_open_tabs(app: &mut BapuApp, ui: &mut egui::Ui, pal: &crate::ui::theme
             ui.horizontal(|ui| {
                 for (i, tab) in app.open_tabs.iter().enumerate() {
                     let is_active = i == app.active_tab;
-                    let name = if tab.name.trim().is_empty() {
+                    let display_req = if is_active { &app.active_request } else { tab };
+                    let name = if display_req.name.trim().is_empty() {
                         "Untitled"
                     } else {
-                        tab.name.as_str()
+                        display_req.name.as_str()
                     };
                     Frame::none()
                         .fill(if is_active {
@@ -59,7 +60,7 @@ fn render_open_tabs(app: &mut BapuApp, ui: &mut egui::Ui, pal: &crate::ui::theme
                         .inner_margin(Margin::symmetric(8.0_f32, 4.0_f32))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                method_badge(ui, tab.method);
+                                method_badge(ui, display_req.method);
                                 let label_resp = ui.add(
                                     egui::Label::new(RichText::new(name).size(11.5).color(
                                         if is_active {

@@ -289,6 +289,8 @@ fn run_sync(
     }));
 
     let mut context = Context::default();
+    context.runtime_limits_mut().set_loop_iteration_limit(1_000_000);
+    context.runtime_limits_mut().set_recursion_limit(256);
     if let Err(e) = bind_globals(&mut context, &state, req_name, extra.iteration, response) {
         state.borrow_mut().logs.push(format!("[Script Setup Error]: {e}"));
         return finish(state);
@@ -677,5 +679,19 @@ mod tests {
         );
         assert_eq!(res.updated_env_vars.get("HAS_FETCH").map(String::as_str), Some("undefined"));
         assert_eq!(res.updated_env_vars.get("HAS_PROCESS").map(String::as_str), Some("undefined"));
+    }
+
+    #[test]
+    fn infinite_loop_terminates_via_runtime_limit() {
+        let start = std::time::Instant::now();
+        let res = execute_pre_request_script("while (true) {}", &dummy_req(), &dummy_env());
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert!(
+            res.logs
+                .iter()
+                .any(|l| l.contains("[Script Error]") && !l.contains("timed out")),
+            "expected Boa loop-limit error, got: {:?}",
+            res.logs
+        );
     }
 }

@@ -21,6 +21,8 @@ use crate::types::{
 };
 use anyhow::Result;
 use async_trait::async_trait;
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, OnceLock};
 
 #[async_trait]
 pub trait DbDriver: Send + Sync {
@@ -34,6 +36,70 @@ pub trait DbDriver: Send + Sync {
         _mutations: &[RowMutation],
     ) -> Result<BatchMutationResult> {
         anyhow::bail!("Batch row editing is not supported for this driver.")
+    }
+}
+
+/// Deterministic cache key incorporating `config.id` plus all connection/auth/TLS fields so
+/// cached pools are reused across queries yet automatically refreshed whenever a connection's
+/// host, port, database, credentials, or TLS settings are edited.
+pub(crate) fn pool_cache_key(config: &DatabaseConnection) -> String {
+    let mut h = Sha256::new();
+    let feed = |h: &mut Sha256, opt: Option<&str>| {
+        if let Some(s) = opt {
+            h.update(s.as_bytes());
+        }
+        h.update(b"\x00");
+    };
+    h.update(config.id.as_bytes());
+    h.update(b"\x00");
+    h.update(format!("{:?}", config.kind).as_bytes());
+    h.update(b"\x00");
+    feed(&mut h, config.connection_string.as_deref());
+    feed(&mut h, config.host.as_deref());
+    feed(&mut h, config.port.as_deref());
+    h.update(config.database.as_bytes());
+    h.update(b"\x00");
+    feed(&mut h, config.username.as_deref());
+    feed(&mut h, config.password.as_deref());
+    h.update([u8::from(config.ssl)]);
+    h.update([match config.ssl_reject_unauthorized {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    }]);
+    feed(&mut h, config.ssl_ca_cert.as_deref());
+    feed(&mut h, config.ssl_client_cert.as_deref());
+    feed(&mut h, config.ssl_client_key.as_deref());
+    hex::encode(h.finalize())
+}
+
+/// Returns a process-shared driver instance so connection pools (PostgreSQL, MySQL, SQLite,
+/// MongoDB) are genuinely reused across queries and in-memory SQLite databases persist across
+/// statements within the session.
+pub fn shared_driver_for(kind: DbKind) -> Arc<dyn DbDriver> {
+    static PG: OnceLock<Arc<dyn DbDriver>> = OnceLock::new();
+    static MYSQL: OnceLock<Arc<dyn DbDriver>> = OnceLock::new();
+    static SQLITE: OnceLock<Arc<dyn DbDriver>> = OnceLock::new();
+    static MONGO: OnceLock<Arc<dyn DbDriver>> = OnceLock::new();
+
+    match kind {
+        DbKind::Postgres
+        | DbKind::Cockroachdb
+        | DbKind::Yugabytedb
+        | DbKind::Timescaledb
+        | DbKind::Redshift => {
+            Arc::clone(PG.get_or_init(|| Arc::new(postgres::PostgresDriver::default())))
+        }
+        DbKind::Mysql | DbKind::Mariadb | DbKind::Tidb => {
+            Arc::clone(MYSQL.get_or_init(|| Arc::new(mysql::MysqlDriver::default())))
+        }
+        DbKind::Sqlite => {
+            Arc::clone(SQLITE.get_or_init(|| Arc::new(sqlite::SqliteDriver::default())))
+        }
+        DbKind::Mongodb => {
+            Arc::clone(MONGO.get_or_init(|| Arc::new(mongodb_driver::MongoDriver::default())))
+        }
+        other => Arc::from(driver_for(other)),
     }
 }
 
