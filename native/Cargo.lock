@@ -530,6 +530,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bapu-cli"
+version = "2.0.3"
+dependencies = [
+ "anyhow",
+ "bapu-core",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "bapu-core"
 version = "2.0.3"
 dependencies = [

@@ -176,6 +176,86 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssertionOp {
+    Eq,
+    Neq,
+    Contains,
+    NotContains,
+    Exists,
+    NotExists,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    IsNumber,
+    IsString,
+    IsArray,
+    IsObject,
+}
+
+impl AssertionOp {
+    pub const ALL: [AssertionOp; 14] = [
+        AssertionOp::Eq,
+        AssertionOp::Neq,
+        AssertionOp::Contains,
+        AssertionOp::NotContains,
+        AssertionOp::Exists,
+        AssertionOp::NotExists,
+        AssertionOp::Lt,
+        AssertionOp::Lte,
+        AssertionOp::Gt,
+        AssertionOp::Gte,
+        AssertionOp::IsNumber,
+        AssertionOp::IsString,
+        AssertionOp::IsArray,
+        AssertionOp::IsObject,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            AssertionOp::Eq => "==",
+            AssertionOp::Neq => "!=",
+            AssertionOp::Contains => "contains",
+            AssertionOp::NotContains => "!contains",
+            AssertionOp::Exists => "exists",
+            AssertionOp::NotExists => "!exists",
+            AssertionOp::Lt => "<",
+            AssertionOp::Lte => "<=",
+            AssertionOp::Gt => ">",
+            AssertionOp::Gte => ">=",
+            AssertionOp::IsNumber => "is number",
+            AssertionOp::IsString => "is string",
+            AssertionOp::IsArray => "is array",
+            AssertionOp::IsObject => "is object",
+        }
+    }
+}
+
+/// Declarative no-code assertion (e.g. `status == 200`, `$.data.id exists`, `timeMs < 500`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiAssertion {
+    pub id: String,
+    pub source: String,
+    pub op: AssertionOp,
+    #[serde(default)]
+    pub expected: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// Declarative response-chaining extractor (e.g. `$.access_token -> AUTH_TOKEN`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResponseExtractor {
+    pub id: String,
+    pub source: String,
+    #[serde(rename = "targetVar")]
+    pub target_var: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiRequest {
     pub id: String,
@@ -212,6 +292,10 @@ pub struct ApiRequest {
     pub test_script: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assertions: Vec<ApiAssertion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extractors: Vec<ResponseExtractor>,
     #[serde(rename = "collectionId", default, skip_serializing_if = "Option::is_none")]
     pub collection_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -222,6 +306,10 @@ pub struct ApiRequest {
     pub verify_tls: bool,
     #[serde(default, rename = "timeoutMs", skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    #[serde(default, rename = "proxyUrl", skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
+    #[serde(default, rename = "caCertPem", skip_serializing_if = "Option::is_none")]
+    pub ca_cert_pem: Option<String>,
 }
 
 impl Default for ApiRequest {
@@ -246,11 +334,15 @@ impl Default for ApiRequest {
             pre_request_script: None,
             test_script: None,
             tests: None,
+            assertions: vec![],
+            extractors: vec![],
             collection_id: None,
             examples: vec![],
             follow_redirects: true,
             verify_tls: true,
             timeout_ms: None,
+            proxy_url: None,
+            ca_cert_pem: None,
         }
     }
 }
@@ -720,7 +812,35 @@ impl DbKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DbEnvTag {
+    #[default]
+    Local,
+    Dev,
+    Staging,
+    Production,
+}
+
+impl DbEnvTag {
+    pub const ALL: [DbEnvTag; 4] = [
+        DbEnvTag::Local,
+        DbEnvTag::Dev,
+        DbEnvTag::Staging,
+        DbEnvTag::Production,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            DbEnvTag::Local => "LOCAL",
+            DbEnvTag::Dev => "DEV",
+            DbEnvTag::Staging => "STAGING",
+            DbEnvTag::Production => "PROD",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DatabaseConnection {
     pub id: String,
     pub name: String,
@@ -761,6 +881,12 @@ pub struct DatabaseConnection {
     pub ssh_private_key: Option<String>,
     #[serde(rename = "sshPassphrase", default, skip_serializing_if = "Option::is_none")]
     pub ssh_passphrase: Option<String>,
+    #[serde(rename = "envTag", default)]
+    pub env_tag: DbEnvTag,
+    #[serde(rename = "readOnly", default)]
+    pub read_only: bool,
+    #[serde(rename = "safeMode", default = "default_true")]
+    pub safe_mode: bool,
     #[serde(rename = "isConnected", default)]
     pub is_connected: bool,
     #[serde(rename = "isDemoDb", default)]

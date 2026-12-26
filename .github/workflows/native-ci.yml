@@ -42,5 +42,5 @@ jobs:
       - name: Run full workspace unit & integration tests
         run: cargo test --workspace
 
-      - name: Build release desktop binary
-        run: cargo build --release -p bapu-app
+      - name: Build release desktop & CLI binaries
+        run: cargo build --release -p bapu-app -p bapu-cli

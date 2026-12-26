@@ -254,6 +254,22 @@ impl Storage {
         self.write_json("ui_prefs.json", prefs)
     }
 
+    pub fn load_open_tabs(&self) -> Result<Vec<crate::types::ApiRequest>> {
+        let mut tabs: Vec<crate::types::ApiRequest> = self.read_json("open_tabs.json")?;
+        for req in &mut tabs {
+            rehydrate_auth_config(&req.id, &mut req.auth_config);
+        }
+        Ok(tabs)
+    }
+
+    pub fn save_open_tabs(&self, tabs: &[crate::types::ApiRequest]) -> Result<()> {
+        let mut clean = tabs.to_vec();
+        for req in &mut clean {
+            sanitize_auth_config(&req.id, &mut req.auth_config)?;
+        }
+        self.write_json("open_tabs.json", &clean)
+    }
+
     pub fn load_ai_api_key(&self, provider_slug: &str) -> Option<String> {
         secrets::get_secret(&format!("ai:{provider_slug}:api_key")).ok()
     }

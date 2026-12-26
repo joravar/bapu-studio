@@ -13,6 +13,7 @@ pub mod db_diff;
 pub mod db_export_import;
 pub mod db_mock_gen;
 pub mod db_sql_tools;
+pub mod developer_tools;
 pub mod env_vars;
 pub mod http_client;
 pub mod mock_server;

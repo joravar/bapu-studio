@@ -234,7 +234,14 @@ pub async fn run_collection(
             match send_res {
                 Ok(resp) => {
                     latencies.push(resp.time_ms);
-                    let mut assertions = Vec::new();
+                    let mut assertions =
+                        crate::developer_tools::evaluate_assertions(&resolved.assertions, &resp);
+                    for (k, v) in
+                        crate::developer_tools::apply_response_extractors(&resolved.extractors, &resp)
+                    {
+                        upsert_kv(&mut current_env.variables, &k, &v);
+                        upsert_kv(&mut script_env.variables, &k, &v);
+                    }
                     let test_src = req
                         .test_script
                         .as_deref()
@@ -265,14 +272,14 @@ pub async fn run_collection(
                         if post_res.next_request.is_some() {
                             explicit_next = post_res.next_request;
                         }
-                        for a in &post_res.test_results {
-                            if a.passed {
-                                passed_assertions += 1;
-                            } else {
-                                failed_assertions += 1;
-                            }
+                        assertions.extend(post_res.test_results);
+                    }
+                    for a in &assertions {
+                        if a.passed {
+                            passed_assertions += 1;
+                        } else {
+                            failed_assertions += 1;
                         }
-                        assertions = post_res.test_results;
                     }
 
                     steps.push(StepRunRecord {

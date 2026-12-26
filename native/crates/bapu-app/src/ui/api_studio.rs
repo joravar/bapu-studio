@@ -1,11 +1,13 @@
 use crate::app::{ApiReqSubTab, ApiRespSubTab, BapuApp};
+use crate::ui::syntax::{highlight_code, SyntaxLang};
 use crate::ui::widgets::{
     badge_pill, card_frame, compact_card_frame, emerald_button, method_badge, method_color,
     openapi_logo, paint_icon, postman_logo, primary_button, status_pill, subtab_button,
     VectorIcon,
 };
 use bapu_core::types::{
-    ApiExample, AuthType, BodyType, HttpMethod, KeyValuePair, MultipartField,
+    ApiAssertion, ApiExample, AssertionOp, AuthType, BodyType, HttpMethod, KeyValuePair,
+    MultipartField, ResponseExtractor,
 };
 use egui::{vec2, Frame, Margin, RichText, Rounding, Stroke};
 
@@ -40,10 +42,16 @@ fn render_open_tabs(app: &mut BapuApp, ui: &mut egui::Ui, pal: &crate::ui::theme
                 for (i, tab) in app.open_tabs.iter().enumerate() {
                     let is_active = i == app.active_tab;
                     let display_req = if is_active { &app.active_request } else { tab };
-                    let name = if display_req.name.trim().is_empty() {
+                    let is_dirty = app.is_tab_dirty(display_req);
+                    let base_name = if display_req.name.trim().is_empty() {
                         "Untitled"
                     } else {
                         display_req.name.as_str()
+                    };
+                    let tab_label = if is_dirty {
+                        format!("{base_name} \u{2022}")
+                    } else {
+                        base_name.to_string()
                     };
                     Frame::none()
                         .fill(if is_active {
@@ -62,7 +70,7 @@ fn render_open_tabs(app: &mut BapuApp, ui: &mut egui::Ui, pal: &crate::ui::theme
                             ui.horizontal(|ui| {
                                 method_badge(ui, display_req.method);
                                 let label_resp = ui.add(
-                                    egui::Label::new(RichText::new(name).size(11.5).color(
+                                    egui::Label::new(RichText::new(tab_label).size(11.5).color(
                                         if is_active {
                                             pal.text_main
                                         } else {
@@ -457,6 +465,8 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                 let p_cnt =
                     app.active_request.params.len() + app.active_request.path_params.len();
                 let h_cnt = app.active_request.headers.len();
+                let a_cnt =
+                    app.active_request.assertions.len() + app.active_request.extractors.len();
                 let ex_cnt = app.active_request.examples.len();
 
                 for (tab, label) in [
@@ -464,6 +474,7 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                     (ApiReqSubTab::Headers, format!("Headers ({h_cnt})")),
                     (ApiReqSubTab::Body, "Body".into()),
                     (ApiReqSubTab::Auth, "Auth".into()),
+                    (ApiReqSubTab::Asserts, format!("Asserts & Chain ({a_cnt})")),
                     (ApiReqSubTab::PreScript, "Pre-Script".into()),
                     (ApiReqSubTab::Tests, "Tests".into()),
                     (ApiReqSubTab::Examples, format!("Examples ({ex_cnt})")),
@@ -584,9 +595,21 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                                         .color(pal.text_dim),
                                     );
                                 });
+                                let dark_mode = app.dark_mode;
+                                let mut json_layouter =
+                                    |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                                        let job = highlight_code(
+                                            text,
+                                            SyntaxLang::Json,
+                                            dark_mode,
+                                            wrap_width,
+                                        );
+                                        ui.fonts(|f| f.layout_job(job))
+                                    };
                                 ui.add(
                                     egui::TextEdit::multiline(&mut app.active_request.body_content)
                                         .code_editor()
+                                        .layouter(&mut json_layouter)
                                         .desired_rows(13)
                                         .desired_width(ui.available_width()),
                                 );
@@ -913,6 +936,148 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                             }
                         }
                     }
+                    ApiReqSubTab::Asserts => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("No-Code Assertions")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(pal.text_main),
+                            );
+                            if ui.small_button("+ Status == 200").clicked() {
+                                app.active_request.assertions.push(ApiAssertion {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    source: "status".into(),
+                                    op: AssertionOp::Eq,
+                                    expected: "200".into(),
+                                    enabled: true,
+                                });
+                            }
+                            if ui.small_button("+ Latency < 500ms").clicked() {
+                                app.active_request.assertions.push(ApiAssertion {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    source: "timeMs".into(),
+                                    op: AssertionOp::Lt,
+                                    expected: "500".into(),
+                                    enabled: true,
+                                });
+                            }
+                            if ui.small_button("+ JSON Path").clicked() {
+                                app.active_request.assertions.push(ApiAssertion {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    source: "$.id".into(),
+                                    op: AssertionOp::Exists,
+                                    expected: String::new(),
+                                    enabled: true,
+                                });
+                            }
+                        });
+                        ui.label(
+                            RichText::new(
+                                "Sources: status, timeMs, sizeBytes, header.<name>, $.json.path[0], body",
+                            )
+                            .size(10.5)
+                            .color(pal.text_dim),
+                        );
+                        ui.add_space(4.0);
+                        let mut del_assert: Option<usize> = None;
+                        for (idx, rule) in app.active_request.assertions.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut rule.enabled, "");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut rule.source)
+                                        .hint_text("$.data.id or status")
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(155.0),
+                                );
+                                egui::ComboBox::from_id_salt(("assert_op", idx))
+                                    .selected_text(rule.op.label())
+                                    .width(88.0)
+                                    .show_ui(ui, |ui| {
+                                        for op in AssertionOp::ALL {
+                                            ui.selectable_value(&mut rule.op, op, op.label());
+                                        }
+                                    });
+                                let needs_expected = !matches!(
+                                    rule.op,
+                                    AssertionOp::Exists
+                                        | AssertionOp::NotExists
+                                        | AssertionOp::IsNumber
+                                        | AssertionOp::IsString
+                                        | AssertionOp::IsArray
+                                        | AssertionOp::IsObject
+                                );
+                                if needs_expected {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut rule.expected)
+                                            .hint_text("expected value")
+                                            .font(egui::TextStyle::Monospace)
+                                            .desired_width(120.0),
+                                    );
+                                }
+                                if ui.small_button("×").clicked() {
+                                    del_assert = Some(idx);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_assert {
+                            app.active_request.assertions.remove(i);
+                        }
+
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Response Chaining (Extract -> Active Env)")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(pal.text_main),
+                            );
+                            if ui.small_button("+ Add Extractor").clicked() {
+                                app.active_request.extractors.push(ResponseExtractor {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    source: "$.access_token".into(),
+                                    target_var: "AUTH_TOKEN".into(),
+                                    enabled: true,
+                                });
+                            }
+                        });
+                        ui.label(
+                            RichText::new(
+                                "Automatically extracts values after each response into your active Environment for downstream {{VAR}} requests.",
+                            )
+                            .size(10.5)
+                            .color(pal.text_dim),
+                        );
+                        ui.add_space(4.0);
+                        let mut del_ext: Option<usize> = None;
+                        for (idx, ext) in app.active_request.extractors.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut ext.enabled, "");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut ext.source)
+                                        .hint_text("$.token or header.x-request-id")
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(180.0),
+                                );
+                                ui.label(RichText::new("->").color(pal.accent_emerald).strong());
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut ext.target_var)
+                                        .hint_text("ENV_VAR_NAME")
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(140.0),
+                                );
+                                if ui.small_button("×").clicked() {
+                                    del_ext = Some(idx);
+                                }
+                            });
+                        }
+                        if let Some(i) = del_ext {
+                            app.active_request.extractors.remove(i);
+                        }
+                    }
                     ApiReqSubTab::PreScript => {
                         ui.label(
                             RichText::new(
@@ -922,6 +1087,11 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                             .color(pal.text_muted),
                         );
                         ui.add_space(4.0);
+                        let dark_mode = app.dark_mode;
+                        let mut js_layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                            let job = highlight_code(text, SyntaxLang::Js, dark_mode, wrap_width);
+                            ui.fonts(|f| f.layout_job(job))
+                        };
                         ui.add(
                             egui::TextEdit::multiline(
                                 app.active_request
@@ -929,6 +1099,7 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                                     .get_or_insert_with(String::new),
                             )
                             .code_editor()
+                            .layouter(&mut js_layouter)
                             .desired_rows(13)
                             .desired_width(ui.available_width()),
                         );
@@ -954,6 +1125,11 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                             }
                         });
                         ui.add_space(4.0);
+                        let dark_mode = app.dark_mode;
+                        let mut js_layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                            let job = highlight_code(text, SyntaxLang::Js, dark_mode, wrap_width);
+                            ui.fonts(|f| f.layout_job(job))
+                        };
                         ui.add(
                             egui::TextEdit::multiline(
                                 app.active_request
@@ -961,6 +1137,7 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                                     .get_or_insert_with(String::new),
                             )
                             .code_editor()
+                            .layouter(&mut js_layouter)
                             .desired_rows(13)
                             .desired_width(ui.available_width()),
                         );
@@ -1037,6 +1214,66 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                             ui.add(egui::DragValue::new(t).range(500..=300_000).speed(250));
                         });
                         ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label("HTTP/HTTPS Proxy URL:");
+                            let proxy = app
+                                .active_request
+                                .proxy_url
+                                .get_or_insert_with(String::new);
+                            ui.add(
+                                egui::TextEdit::singleline(proxy)
+                                    .hint_text("http://127.0.0.1:8080 or {{HTTP_PROXY}}")
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(ui.available_width()),
+                            );
+                        });
+                        if app
+                            .active_request
+                            .proxy_url
+                            .as_deref()
+                            .is_some_and(|s| s.trim().is_empty())
+                        {
+                            app.active_request.proxy_url = None;
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Custom Root CA Certificate (PEM):");
+                            if ui.small_button("Load .pem/.crt...").clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("PEM Certificate", &["pem", "crt", "cer"])
+                                    .pick_file()
+                                {
+                                    if let Ok(pem) = std::fs::read_to_string(path) {
+                                        app.active_request.ca_cert_pem = Some(pem);
+                                    }
+                                }
+                            }
+                            if app.active_request.ca_cert_pem.is_some()
+                                && ui.small_button("Clear").clicked()
+                            {
+                                app.active_request.ca_cert_pem = None;
+                            }
+                        });
+                        ui.add(
+                            egui::TextEdit::multiline(
+                                app.active_request
+                                    .ca_cert_pem
+                                    .get_or_insert_with(String::new),
+                            )
+                            .code_editor()
+                            .hint_text("-----BEGIN CERTIFICATE-----\n...")
+                            .desired_rows(3)
+                            .desired_width(ui.available_width()),
+                        );
+                        if app
+                            .active_request
+                            .ca_cert_pem
+                            .as_deref()
+                            .is_some_and(|s| s.trim().is_empty())
+                        {
+                            app.active_request.ca_cert_pem = None;
+                        }
+                        ui.add_space(6.0);
                         ui.label("Endpoint Documentation / Notes (included in Markdown & OpenAPI exports):");
                         ui.add(
                             egui::TextEdit::multiline(
@@ -1044,7 +1281,7 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                                     .description
                                     .get_or_insert_with(String::new),
                             )
-                            .desired_rows(5)
+                            .desired_rows(4)
                             .desired_width(ui.available_width()),
                         );
                     }
@@ -1105,6 +1342,21 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                                             .unwrap_or_default();
                                         ui.output_mut(|o| o.copied_text = txt);
                                     }
+                                    if ui
+                                        .small_button("Pin Baseline")
+                                        .on_hover_text("Pin this response body to diff future responses against it")
+                                        .clicked()
+                                    {
+                                        let pretty = match &resp.data {
+                                            serde_json::Value::String(s) => s.clone(),
+                                            other => serde_json::to_string_pretty(other)
+                                                .unwrap_or_default(),
+                                        };
+                                        app.response_baseline = Some((
+                                            format!("{} {} ({}ms)", resp.status, resp.status_text, resp.time_ms),
+                                            pretty,
+                                        ));
+                                    }
                                 },
                             );
                         });
@@ -1114,6 +1366,7 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                             for (tab, label) in [
                                 (ApiRespSubTab::Preview, "Preview".into()),
                                 (ApiRespSubTab::Raw, "Raw".into()),
+                                (ApiRespSubTab::Diff, "Diff".into()),
                                 (
                                     ApiRespSubTab::Headers,
                                     format!("Headers ({})", resp.headers.len()),
@@ -1137,6 +1390,7 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                         });
                         ui.separator();
 
+                        let dark_mode = app.dark_mode;
                         egui::ScrollArea::vertical()
                             .id_salt("api_resp_scroll")
                             .max_height(avail_h - 115.0)
@@ -1168,9 +1422,19 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                                             .collect::<Vec<_>>()
                                             .join("\n")
                                     };
+                                    let mut json_layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
+                                        let job = crate::ui::syntax::highlight_code(
+                                            text,
+                                            crate::ui::syntax::SyntaxLang::Json,
+                                            dark_mode,
+                                            wrap_width,
+                                        );
+                                        ui.fonts(|f| f.layout_job(job))
+                                    };
                                     ui.add(
                                         egui::TextEdit::multiline(&mut shown)
                                             .code_editor()
+                                            .layouter(&mut json_layouter)
                                             .interactive(false)
                                             .desired_width(ui.available_width()),
                                     );
@@ -1183,6 +1447,82 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                                             .interactive(false)
                                             .desired_width(ui.available_width()),
                                     );
+                                }
+                                ApiRespSubTab::Diff => {
+                                    let current_body = match &resp.data {
+                                        serde_json::Value::String(s) => s.clone(),
+                                        other => serde_json::to_string_pretty(other)
+                                            .unwrap_or_default(),
+                                    };
+                                    let baseline_pair: Option<(String, String)> = app
+                                        .response_baseline
+                                        .clone()
+                                        .or_else(|| {
+                                            app.active_request.examples.first().map(|ex| {
+                                                (format!("Example: {}", ex.name), ex.body.clone())
+                                            })
+                                        });
+                                    if let Some((base_label, base_body)) = baseline_pair {
+                                        ui.horizontal_wrapped(|ui| {
+                                            badge_pill(ui, "BASELINE", pal.accent_cyan);
+                                            ui.label(
+                                                RichText::new(&base_label)
+                                                    .size(11.5)
+                                                    .color(pal.text_muted),
+                                            );
+                                            if app.response_baseline.is_some()
+                                                && ui.small_button("Clear Baseline").clicked()
+                                            {
+                                                app.response_baseline = None;
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        let lines = bapu_core::developer_tools::diff_lines(
+                                            &base_body,
+                                            &current_body,
+                                        );
+                                        let changes = lines
+                                            .iter()
+                                            .filter(|l| {
+                                                l.kind
+                                                    != bapu_core::developer_tools::DiffLineKind::Equal
+                                            })
+                                            .count();
+                                        if changes == 0 {
+                                            ui.label(
+                                                RichText::new("✓ Identical to baseline (0 line differences).")
+                                                    .color(pal.accent_emerald)
+                                                    .strong(),
+                                            );
+                                        } else {
+                                            for dl in lines {
+                                                let (prefix, color) = match dl.kind {
+                                                    bapu_core::developer_tools::DiffLineKind::Equal => {
+                                                        ("  ", pal.text_dim)
+                                                    }
+                                                    bapu_core::developer_tools::DiffLineKind::Added => {
+                                                        ("+ ", pal.accent_emerald)
+                                                    }
+                                                    bapu_core::developer_tools::DiffLineKind::Removed => {
+                                                        ("- ", pal.accent_rose)
+                                                    }
+                                                };
+                                                ui.label(
+                                                    RichText::new(format!("{prefix}{}", dl.text))
+                                                        .monospace()
+                                                        .size(11.5)
+                                                        .color(color),
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        ui.label(
+                                            RichText::new(
+                                                "Click 'Pin Baseline' above (or save an Example on this request) to compare responses line-by-line.",
+                                            )
+                                            .color(pal.text_dim),
+                                        );
+                                    }
                                 }
                                 ApiRespSubTab::Headers => {
                                     let mut keys: Vec<_> = resp.headers.keys().collect();

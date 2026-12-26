@@ -63,21 +63,134 @@ pub fn render(app: &mut BapuApp, ui: &mut egui::Ui) {
                     });
                     app.persist();
                 }
+                if ui.button("Import .env").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("dotenv", &["env", "txt"])
+                        .pick_file()
+                    {
+                        if let Ok(raw) = std::fs::read_to_string(&path) {
+                            let parsed = bapu_core::developer_tools::parse_dotenv(&raw);
+                            if let Some(env) = app.environments.get_mut(app.active_env_index) {
+                                for new_v in parsed {
+                                    if let Some(existing) =
+                                        env.variables.iter_mut().find(|v| v.key == new_v.key)
+                                    {
+                                        existing.value = new_v.value;
+                                        existing.is_secret = new_v.is_secret;
+                                        existing.enabled = true;
+                                    } else {
+                                        env.variables.push(new_v);
+                                    }
+                                }
+                                app.persist();
+                            }
+                        }
+                    } else {
+                        app.dotenv_import_open = !app.dotenv_import_open;
+                    }
+                }
+                if ui.button("Export .env").clicked() {
+                    if let Some(env) = app.environments.get(app.active_env_index) {
+                        let content = bapu_core::developer_tools::format_dotenv(&env.variables, true);
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name(format!("{}.env.example", env.name.to_ascii_lowercase()))
+                            .save_file()
+                        {
+                            let _ = std::fs::write(path, content);
+                        }
+                    }
+                }
+                if ui.button("Env Diff").on_hover_text("Compare variables across all environments").clicked() {
+                    app.env_diff_open = !app.env_diff_open;
+                }
                 if ui.button("Copy .env").clicked() {
                     if let Some(env) = app.environments.get(app.active_env_index) {
-                        let dotenv = env
-                            .variables
-                            .iter()
-                            .filter(|v| v.enabled)
-                            .map(|v| format!("{}={}", v.key, v.value))
-                            .collect::<Vec<_>>()
-                            .join("\n");
+                        let dotenv = bapu_core::developer_tools::format_dotenv(&env.variables, false);
                         ui.output_mut(|o| o.copied_text = dotenv);
                     }
                 }
             });
         });
     });
+
+    if app.dotenv_import_open {
+        ui.add_space(6.0);
+        card_frame(&pal).show(ui, |ui| {
+            ui.label(RichText::new("Paste .env content (secrets auto-detected for OS Keychain):").size(12.0).strong());
+            ui.add(
+                egui::TextEdit::multiline(&mut app.dotenv_import_text)
+                    .code_editor()
+                    .desired_rows(4)
+                    .desired_width(ui.available_width()),
+            );
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Merge into Active Environment", !app.dotenv_import_text.trim().is_empty()).clicked() {
+                    let parsed = bapu_core::developer_tools::parse_dotenv(&app.dotenv_import_text);
+                    if let Some(env) = app.environments.get_mut(app.active_env_index) {
+                        for new_v in parsed {
+                            if let Some(existing) = env.variables.iter_mut().find(|v| v.key == new_v.key) {
+                                existing.value = new_v.value;
+                                existing.is_secret = new_v.is_secret;
+                                existing.enabled = true;
+                            } else {
+                                env.variables.push(new_v);
+                            }
+                        }
+                        app.persist();
+                    }
+                    app.dotenv_import_text.clear();
+                    app.dotenv_import_open = false;
+                }
+                if ui.button("Close").clicked() {
+                    app.dotenv_import_open = false;
+                }
+            });
+        });
+    }
+
+    if app.env_diff_open && app.environments.len() > 1 {
+        ui.add_space(6.0);
+        card_frame(&pal).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("ENVIRONMENT DIFF MATRIX (Missing keys highlighted in rose)")
+                        .size(11.5)
+                        .strong()
+                        .color(pal.accent_amber),
+                );
+                if ui.small_button("Close").clicked() {
+                    app.env_diff_open = false;
+                }
+            });
+            ui.separator();
+            let matrix = bapu_core::developer_tools::environment_diff_matrix(&app.environments);
+            egui::Grid::new("env_diff_grid").striped(true).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+                ui.label(RichText::new("VARIABLE").strong().size(11.0).color(pal.text_dim));
+                for e in &app.environments {
+                    ui.label(RichText::new(&e.name).strong().size(11.0).color(pal.accent_cyan));
+                }
+                ui.end_row();
+                for (key, cells) in matrix {
+                    ui.label(RichText::new(key).monospace().size(11.2).color(pal.text_main));
+                    for cell in cells {
+                        match cell {
+                            Some((_, true)) => {
+                                ui.label(RichText::new("•••••••• (keychain)").monospace().size(10.8).color(pal.accent_emerald));
+                            }
+                            Some((val, false)) => {
+                                let short: String = val.chars().take(28).collect();
+                                ui.label(RichText::new(short).monospace().size(10.8).color(pal.text_muted));
+                            }
+                            None => {
+                                ui.label(RichText::new("MISSING").strong().size(10.5).color(pal.accent_rose));
+                            }
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    }
 
     ui.add_space(10.0);
 

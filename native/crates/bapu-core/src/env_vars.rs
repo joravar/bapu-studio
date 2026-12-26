@@ -212,12 +212,48 @@ pub fn interpolate_request_with_vars(
         pre_request_script: req.pre_request_script.clone(),
         test_script: req.test_script.clone(),
         tests: req.tests.clone(),
+        assertions: req
+            .assertions
+            .iter()
+            .map(|a| crate::types::ApiAssertion {
+                id: a.id.clone(),
+                source: interpolate_str(&a.source, vars),
+                op: a.op,
+                expected: interpolate_str(&a.expected, vars),
+                enabled: a.enabled,
+            })
+            .collect(),
+        extractors: req.extractors.clone(),
         collection_id: req.collection_id.clone(),
         examples: req.examples.clone(),
         follow_redirects: req.follow_redirects,
         verify_tls: req.verify_tls,
         timeout_ms: req.timeout_ms,
+        proxy_url: resolve_opt(&req.proxy_url),
+        ca_cert_pem: req.ca_cert_pem.clone(),
     }
+}
+
+/// Interpolates `{{ENV_VAR}}` placeholders in a `DatabaseConnection` (host, port, database,
+/// username, password, connection_string, SSH host/user/password) using the active environment
+/// and global variables — switching environments switches both APIs and Databases together.
+pub fn interpolate_database_connection(
+    db: &crate::types::DatabaseConnection,
+    vars: &HashMap<String, String>,
+) -> crate::types::DatabaseConnection {
+    let resolve_opt = |opt: &Option<String>| opt.as_ref().map(|s| interpolate_str(s, vars));
+    let mut resolved = db.clone();
+    resolved.connection_string = resolve_opt(&db.connection_string);
+    resolved.host = resolve_opt(&db.host);
+    resolved.port = resolve_opt(&db.port);
+    resolved.database = interpolate_str(&db.database, vars);
+    resolved.username = resolve_opt(&db.username);
+    resolved.password = resolve_opt(&db.password);
+    resolved.ssh_host = resolve_opt(&db.ssh_host);
+    resolved.ssh_port = resolve_opt(&db.ssh_port);
+    resolved.ssh_username = resolve_opt(&db.ssh_username);
+    resolved.ssh_password = resolve_opt(&db.ssh_password);
+    resolved
 }
 
 #[cfg(test)]
