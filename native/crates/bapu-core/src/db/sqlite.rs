@@ -45,24 +45,32 @@ impl SqliteDriver {
     }
 
     async fn pool_for(&self, config: &DatabaseConnection) -> Result<sqlx::SqlitePool> {
+        let cache_key = super::pool_cache_key(config);
         if let Some(pool) = self
             .pools
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&config.id)
+            .get(&cache_key)
         {
             return Ok(pool.clone());
         }
+        let target = config
+            .connection_string
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(config.database.as_str())
+            .trim();
+        let is_memory = target == ":memory:" || target == "sqlite::memory:";
         let opts = Self::connect_options(config)?;
         let pool = SqlitePoolOptions::new()
-            .max_connections(5)
+            .max_connections(if is_memory { 1 } else { 5 })
             .connect_with(opts)
             .await
             .context("opening SQLite database")?;
         self.pools
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(config.id.clone(), pool.clone());
+            .insert(cache_key, pool.clone());
         Ok(pool)
     }
 }

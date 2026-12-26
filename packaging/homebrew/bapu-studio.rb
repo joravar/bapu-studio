@@ -11,28 +11,30 @@
 #   (b) Skip the tap repo and let people install directly from this file's raw URL:
 #         brew install --cask https://raw.githubusercontent.com/joravar/bapu-studio/main/packaging/homebrew/bapu-studio.rb
 #
-# Update `version` and `sha256` on every release. Compute a release asset's sha256 with:
-#   shasum -a 256 Bapu-Studio-<version>-mac-arm64.dmg
-# (run after downloading the real .dmg from the release page).
-#
-# Apple Silicon only for now -- the release workflow builds on a macos-latest (arm64) GitHub
-# runner with no explicit Intel target, so there is currently no mac-x64 asset to point to.
-# If an Intel build is added later, this can be split into arm/intel sha256 + arch variants.
+# Update `version` and both `sha256` digests on every release (from SHA256SUMS.txt).
 cask "bapu-studio" do
-  version "2.0.0"
-  sha256 "REPLACE_WITH_SHA256_OF_Bapu-Studio-macos-arm64.dmg"
+  version "2.0.2"
 
-  url "https://github.com/joravar/bapu-studio/releases/download/v#{version}/Bapu-Studio-macos-arm64.dmg"
+  on_arm do
+    sha256 "025ac4110deaf39ef1ead6f112af239c117d8d68981cf80044fd945e32f13acc"
+    url "https://github.com/joravar/bapu-studio/releases/download/v#{version}/Bapu-Studio-macos-arm64.dmg"
+  end
+
+  on_intel do
+    sha256 "0e465b650f5c5a460239546589c2e3ebe1956201d97a03e5a4bc60e71e0d8283"
+    url "https://github.com/joravar/bapu-studio/releases/download/v#{version}/Bapu-Studio-macos-x64.dmg"
+  end
+
   name "Bapu Studio"
   desc "Pure-Rust native developer cockpit for APIs, 33 database engines, streams, and secrets"
   homepage "https://joravar.github.io/bapu-studio/"
 
-  depends_on arch: :arm64
   depends_on macos: ">= :big_sur"
 
   app "Bapu Studio.app"
 
   zap trash: [
+    "~/Library/Application Support/dev.bapustudio.Bapu-Studio",
     "~/Library/Application Support/Bapu Studio",
     "~/Library/Preferences/dev.bapustudio.app.plist",
     "~/Library/Saved Application State/dev.bapustudio.app.savedState",

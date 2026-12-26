@@ -73,7 +73,9 @@ pub enum CompareMode {
 
 pub enum AsyncEvent {
     ApiCompleted {
-        result: Result<ApiResponse, String>,
+        request_id: String,
+        collection_id: Option<String>,
+        result: Result<Box<ApiResponse>, String>,
         updated_env_vars: HashMap<String, String>,
         updated_globals: HashMap<String, String>,
         updated_col_vars: HashMap<String, String>,
@@ -118,6 +120,7 @@ pub struct BapuApp {
 
     pub tab: Tab,
     pub dark_mode: bool,
+    pub applied_dark_mode: Option<bool>,
 
     // Global Quick Find (Ctrl+K)
     pub quick_find_open: bool,
@@ -135,6 +138,7 @@ pub struct BapuApp {
     /// as before, oblivious to how many other tabs are open. Not persisted across restarts.
     pub open_tabs: Vec<ApiRequest>,
     pub active_tab: usize,
+    pub tab_responses: HashMap<String, ApiResponse>,
     pub api_req_subtab: ApiReqSubTab,
     pub api_resp_subtab: ApiRespSubTab,
     pub resp_filter: String,
@@ -431,6 +435,7 @@ impl BapuApp {
                 .expect("failed to build the HTTP client"),
             tab: Tab::Api,
             dark_mode: ui_prefs.dark_mode,
+            applied_dark_mode: None,
             quick_find_open: false,
             quick_find_query: String::new(),
             collections,
@@ -440,6 +445,7 @@ impl BapuApp {
             active_request: active_request.clone(),
             open_tabs: vec![active_request],
             active_tab: 0,
+            tab_responses: HashMap::new(),
             api_req_subtab: ApiReqSubTab::Params,
             api_resp_subtab: ApiRespSubTab::Preview,
             resp_filter: String::new(),
@@ -622,6 +628,9 @@ impl BapuApp {
     /// `req`), otherwise opens it in a new tab.
     pub fn open_request_tab(&mut self, req: ApiRequest) {
         self.sync_active_into_tabs();
+        if let Some(resp) = self.last_response.take() {
+            self.tab_responses.insert(self.active_request.id.clone(), resp);
+        }
         if let Some(idx) = self.open_tabs.iter().position(|t| t.id == req.id) {
             self.active_tab = idx;
             self.active_request = self.open_tabs[idx].clone();
@@ -630,7 +639,8 @@ impl BapuApp {
             self.active_tab = self.open_tabs.len() - 1;
             self.active_request = req;
         }
-        self.last_response = None;
+        self.last_response = self.tab_responses.get(&self.active_request.id).cloned();
+        self.api_error = None;
     }
 
     /// Open a brand-new blank request in its own tab.
@@ -645,9 +655,13 @@ impl BapuApp {
             return;
         }
         self.sync_active_into_tabs();
+        if let Some(resp) = self.last_response.take() {
+            self.tab_responses.insert(self.active_request.id.clone(), resp);
+        }
         self.active_tab = idx;
         self.active_request = self.open_tabs[idx].clone();
-        self.last_response = None;
+        self.last_response = self.tab_responses.get(&self.active_request.id).cloned();
+        self.api_error = None;
     }
 
     /// Close the tab at `idx`. Always leaves at least one (blank, if needed) tab open.
@@ -660,7 +674,8 @@ impl BapuApp {
             // Persist the active tab's current edits before the vector shifts under it.
             self.sync_active_into_tabs();
         }
-        self.open_tabs.remove(idx);
+        let removed_tab = self.open_tabs.remove(idx);
+        self.tab_responses.remove(&removed_tab.id);
 
         if self.open_tabs.is_empty() {
             self.open_tabs.push(blank_request());
@@ -673,7 +688,7 @@ impl BapuApp {
         if closing_active {
             self.active_tab = self.active_tab.min(self.open_tabs.len() - 1);
             self.active_request = self.open_tabs[self.active_tab].clone();
-            self.last_response = None;
+            self.last_response = self.tab_responses.get(&self.active_request.id).cloned();
         } else if idx < self.active_tab {
             self.active_tab -= 1;
         }
@@ -734,6 +749,7 @@ impl BapuApp {
             }
         }
         if let Some(id) = deleted_id {
+            self.storage.delete_request_secrets(&id);
             // If the deleted request was open in a tab, close that tab too -- `close_tab`
             // already takes care of falling back to an adjacent tab (or a fresh blank one).
             if let Some(tab_idx) = self.open_tabs.iter().position(|t| t.id == id) {
@@ -748,6 +764,7 @@ impl BapuApp {
             return;
         }
         let removed = self.collections.remove(col_idx);
+        self.storage.delete_collection_secrets(&removed);
         self.collapsed_collections.remove(&removed.id);
 
         let removed_ids: HashSet<String> =
@@ -893,7 +910,9 @@ impl BapuApp {
             };
 
             let _ = tx.send(AsyncEvent::ApiCompleted {
-                result,
+                request_id: request.id,
+                collection_id: request.collection_id,
+                result: result.map(Box::new),
                 updated_env_vars,
                 updated_globals,
                 updated_col_vars,
@@ -1022,7 +1041,7 @@ impl BapuApp {
                 is_demo_db: false,
                 tables: vec![],
             };
-            let driver = bapu_core::db::driver_for(DbKind::Sqlite);
+            let driver = bapu_core::db::shared_driver_for(DbKind::Sqlite);
             let _ = driver
                 .query(
                     &db,
@@ -1200,7 +1219,7 @@ impl BapuApp {
         self.db_busy = true;
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let driver = bapu_core::db::driver_for(db.kind);
+            let driver = bapu_core::db::shared_driver_for(db.kind);
             let res = driver
                 .mutate_batch(&db, &table, &mutations)
                 .await
@@ -1226,7 +1245,7 @@ impl BapuApp {
         let sql_preview: String = sql.lines().next().unwrap_or("").chars().take(80).collect();
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let driver = bapu_core::db::driver_for(db.kind);
+            let driver = bapu_core::db::shared_driver_for(db.kind);
             let result = driver.query(&db, &sql).await.map_err(|e| e.to_string());
             let history_entry = HistoryItem {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -1281,7 +1300,7 @@ impl BapuApp {
         let preview: String = script.lines().next().unwrap_or("Script").chars().take(80).collect();
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let driver = bapu_core::db::driver_for(db.kind);
+            let driver = bapu_core::db::shared_driver_for(db.kind);
             let result = bapu_core::db_sql_tools::execute_sql_script(&*driver, &db, &script, true)
                 .await
                 .map_err(|e| e.to_string());
@@ -1311,7 +1330,7 @@ impl BapuApp {
         self.db_busy = true;
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let driver = bapu_core::db::driver_for(db.kind);
+            let driver = bapu_core::db::shared_driver_for(db.kind);
             let res = bapu_core::db_sql_tools::execute_sql_script(&*driver, &db, &ddl, true)
                 .await
                 .and_then(|rep| {
@@ -1380,7 +1399,7 @@ impl BapuApp {
         self.db_busy = true;
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let driver = bapu_core::db::driver_for(db.kind);
+            let driver = bapu_core::db::shared_driver_for(db.kind);
             let res = driver
                 .mutate_batch(&db, &table, &mutations)
                 .await
@@ -1403,8 +1422,8 @@ impl BapuApp {
         self.db_busy = true;
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let src_drv = bapu_core::db::driver_for(src_db.kind);
-            let tgt_drv = bapu_core::db::driver_for(tgt_db.kind);
+            let src_drv = bapu_core::db::shared_driver_for(src_db.kind);
+            let tgt_drv = bapu_core::db::shared_driver_for(tgt_db.kind);
             let res = async {
                 let s_schema = src_drv.get_schema(&src_db).await?;
                 let t_schema = tgt_drv.get_schema(&tgt_db).await?;
@@ -1450,8 +1469,8 @@ impl BapuApp {
         self.db_busy = true;
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let src_drv = bapu_core::db::driver_for(src_db.kind);
-            let tgt_drv = bapu_core::db::driver_for(tgt_db.kind);
+            let src_drv = bapu_core::db::shared_driver_for(src_db.kind);
+            let tgt_drv = bapu_core::db::shared_driver_for(tgt_db.kind);
             let res = async {
                 let qs = if src_db.kind == DbKind::Mongodb {
                     format!("{tbl}.find({{}})")
@@ -1493,7 +1512,7 @@ impl BapuApp {
         self.db_busy = true;
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let driver = bapu_core::db::driver_for(db.kind);
+            let driver = bapu_core::db::shared_driver_for(db.kind);
             // Automatically fetch valid parent PK values for every FK constraint on `tbl`!
             let mut fk_pools: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
             for fk in &tbl.foreign_keys {
@@ -1534,7 +1553,7 @@ impl BapuApp {
         self.db_busy = true;
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let driver = bapu_core::db::driver_for(db.kind);
+            let driver = bapu_core::db::shared_driver_for(db.kind);
             let res = bapu_core::db_admin::fetch_server_health(&*driver, &db)
                 .await
                 .map_err(|e| e.to_string());
@@ -1581,7 +1600,7 @@ impl BapuApp {
         self.db_busy = true;
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let driver = bapu_core::db::driver_for(db.kind);
+            let driver = bapu_core::db::shared_driver_for(db.kind);
             let result = driver.test_connection(&db).await.map_err(|e| e.to_string());
             let _ = tx.send(AsyncEvent::ConnectionTest(result));
         });
@@ -1598,7 +1617,7 @@ impl BapuApp {
         let db_id = db.id.clone();
         let tx = self.events_tx.clone();
         self.runtime.spawn(async move {
-            let driver = bapu_core::db::driver_for(db.kind);
+            let driver = bapu_core::db::shared_driver_for(db.kind);
             let result = driver.get_schema(&db).await.map_err(|e| e.to_string());
             let _ = tx.send(AsyncEvent::SchemaLoaded { db_id, result });
         });
@@ -1696,6 +1715,8 @@ impl BapuApp {
         while let Ok(event) = self.events_rx.try_recv() {
             match event {
                 AsyncEvent::ApiCompleted {
+                    request_id,
+                    collection_id,
                     result,
                     updated_env_vars,
                     updated_globals,
@@ -1715,7 +1736,7 @@ impl BapuApp {
                     for (k, v) in updated_globals {
                         apply_kv(&mut self.globals, &k, &v);
                     }
-                    if let Some(cid) = self.active_request.collection_id.clone() {
+                    if let Some(cid) = collection_id {
                         if let Some(col) = self.collections.iter_mut().find(|c| c.id == cid) {
                             for (k, v) in updated_col_vars {
                                 apply_kv(&mut col.variables, &k, &v);
@@ -1729,14 +1750,22 @@ impl BapuApp {
                         let _ = self.storage.save_cookies(&self.cookie_jar.entries);
                     }
                     self.push_history(history_entry);
+                    let is_active = self.active_request.id == request_id;
                     match result {
                         Ok(resp) => {
-                            self.last_response = Some(resp);
-                            self.api_error = None;
+                            let resp = *resp;
+                            self.tab_responses.insert(request_id, resp.clone());
+                            if is_active {
+                                self.last_response = Some(resp);
+                                self.api_error = None;
+                            }
                         }
                         Err(e) => {
-                            self.last_response = None;
-                            self.api_error = Some(format!("Request failed: {e}"));
+                            self.tab_responses.remove(&request_id);
+                            if is_active {
+                                self.last_response = None;
+                                self.api_error = Some(format!("Request failed: {e}"));
+                            }
                         }
                     }
                 }
@@ -2031,15 +2060,16 @@ fn parse_cell_input(raw: &str) -> serde_json::Value {
 }
 
 fn detect_single_table(sql: &str) -> Option<String> {
-    let upper = sql.to_ascii_uppercase();
-    if !upper.trim_start().starts_with("SELECT")
+    let normalized: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    let upper = normalized.to_ascii_uppercase();
+    if !upper.starts_with("SELECT ")
         || upper.contains(" JOIN ")
         || upper.contains(" GROUP BY ")
     {
         return None;
     }
     let from_idx = upper.find(" FROM ")?;
-    let after_from = sql[from_idx + 6..].trim_start();
+    let after_from = normalized[from_idx + 6..].trim_start();
     let token = after_from
         .split(|c: char| c.is_whitespace() || c == ';')
         .next()?
@@ -2067,7 +2097,10 @@ fn apply_kv(kvs: &mut Vec<KeyValuePair>, key: &str, value: &str) {
 
 impl eframe::App for BapuApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ui::theme::apply_theme(ctx, self.dark_mode);
+        if self.applied_dark_mode != Some(self.dark_mode) {
+            ui::theme::apply_theme(ctx, self.dark_mode);
+            self.applied_dark_mode = Some(self.dark_mode);
+        }
 
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
             self.quick_find_open = !self.quick_find_open;

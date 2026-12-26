@@ -14,11 +14,12 @@ body:
       label: Affected Component
       description: Which area of Bapu Studio is experiencing the issue?
       options:
-        - "🚀 API Studio (HTTP / GraphQL / Latency)"
-        - "🗄️ Database Studio (Postgres / MySQL / Mongo / SQLite)"
-        - "🔐 Secrets Matrix (.env variables)"
-        - "✨ AI Copilot"
-        - "🖥️ Desktop App / Window / Core Runtime"
+        - "🚀 API Studio (HTTP / GraphQL / Runner / Mock)"
+        - "🗄️ Database Studio (33 Engines / ERD / DDL / Diff)"
+        - "📡 Stream Studio (WebSocket / SSE)"
+        - "🔐 Secrets Matrix & OS Keychain Vault"
+        - "✨ AI Copilot (Ollama / OpenAI / Anthropic)"
+        - "🖥️ Native Desktop App / Window / Core Runtime"
         - "Other / General"
     validations:
       required: true
@@ -28,7 +29,7 @@ body:
     attributes:
       label: Bug Description
       description: Clear and concise description of what the bug is.
-      placeholder: "When opening a SQLite file with special characters in the filename, the table grid crashes..."
+      placeholder: "When opening a SQLite file with special characters in the filename, the table grid fails to load..."
     validations:
       required: true
 
@@ -59,10 +60,10 @@ body:
       label: Operating System
       description: Which OS are you running Bapu Studio on?
       options:
-        - "Windows 11 / 10 (.exe)"
-        - "macOS Apple Silicon (.dmg / .app)"
-        - "macOS Intel (.dmg / .app)"
-        - "Linux (AppImage / .deb / .tar.gz)"
+        - "Windows 11 / 10 (Setup.exe / Portable .exe)"
+        - "macOS Apple Silicon (.dmg / .zip)"
+        - "macOS Intel (.dmg / .zip)"
+        - "Linux (.tar.gz / source build)"
     validations:
       required: true
 
@@ -70,14 +71,14 @@ body:
     id: version
     attributes:
       label: Bapu Studio Version
-      description: Version of Bapu Studio (check titlebar or package release).
-      placeholder: "v1.0.0"
+      description: Version of Bapu Studio (check release tag or installer filename).
+      placeholder: "v2.0.2"
     validations:
       required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: Console Logs / Error Output
-      description: Paste Developer Tools console logs (Ctrl+Shift+I or Cmd+Option+I) or error stack traces here.
+      label: Terminal Logs / Error Output
+      description: Run `RUST_LOG=debug bapu-studio` from a terminal and paste any relevant log output or panic backtrace here.
       render: shell

@@ -55,6 +55,10 @@ jobs:
         with:
           workspaces: native -> target
 
+      - name: Lint workspace (Clippy)
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run workspace tests
         if: matrix.target != 'x86_64-apple-darwin'
         run: cargo test --workspace
@@ -175,7 +179,14 @@ jobs:
           done
           iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
 
-          cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
+          APP_VERSION="${{ github.ref_name }}"
+          APP_VERSION="${APP_VERSION#v}"
+          APP_VERSION="${APP_VERSION#native-v}"
+          if ! [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            APP_VERSION="$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
+          fi
+
+          cat > "$APP_DIR/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -187,9 +198,9 @@ jobs:
             <key>CFBundleIdentifier</key>
             <string>dev.bapustudio.app</string>
             <key>CFBundleVersion</key>
-            <string>2.0.0</string>
+            <string>${APP_VERSION}</string>
             <key>CFBundleShortVersionString</key>
-            <string>2.0.0</string>
+            <string>${APP_VERSION}</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleExecutable</key>

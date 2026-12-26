@@ -10,7 +10,7 @@ pub mod stream_studio;
 pub mod theme;
 pub mod widgets;
 
-use crate::app::{blank_request, BapuApp, Tab};
+use crate::app::{BapuApp, Tab};
 use crate::ui::widgets::{
     badge_pill, bapu_logo, db_brand_name, db_logo, method_badge, paint_icon, postman_logo,
     VectorIcon,

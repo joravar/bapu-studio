@@ -90,10 +90,28 @@ fn quote_std(id: &str) -> String {
     format!("\"{}\"", id.replace('"', "\"\""))
 }
 
+fn odbc_where_clause(where_map: &std::collections::HashMap<String, serde_json::Value>) -> String {
+    let mut whs: Vec<(&String, &serde_json::Value)> = where_map.iter().collect();
+    whs.sort_by_key(|(k, _)| *k);
+    whs.iter()
+        .map(|(k, v)| {
+            if v.is_null() {
+                format!("{} IS NULL", quote_std(k))
+            } else {
+                format!("{} = {}", quote_std(k), odbc_sql_lit(v))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
 pub(crate) fn build_odbc_literal_mutation(table: &str, m: &RowMutation) -> Result<String> {
     let qt = quote_std(table);
     match m.op {
         MutationOp::Insert => {
+            if m.values.is_empty() {
+                anyhow::bail!("INSERT mutation requires at least one column value");
+            }
             let mut cols: Vec<(&String, &serde_json::Value)> = m.values.iter().collect();
             cols.sort_by_key(|(k, _)| *k);
             let cl = cols
@@ -109,30 +127,24 @@ pub(crate) fn build_odbc_literal_mutation(table: &str, m: &RowMutation) -> Resul
             Ok(format!("INSERT INTO {qt} ({cl}) VALUES ({vl})"))
         }
         MutationOp::Update => {
+            if m.values.is_empty() || m.where_clause.is_empty() {
+                anyhow::bail!("UPDATE mutation requires both SET values and WHERE key(s)");
+            }
             let mut sets: Vec<(&String, &serde_json::Value)> = m.values.iter().collect();
             sets.sort_by_key(|(k, _)| *k);
-            let mut whs: Vec<(&String, &serde_json::Value)> = m.where_clause.iter().collect();
-            whs.sort_by_key(|(k, _)| *k);
             let sc = sets
                 .iter()
                 .map(|(k, v)| format!("{} = {}", quote_std(k), odbc_sql_lit(v)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let wc = whs
-                .iter()
-                .map(|(k, v)| format!("{} = {}", quote_std(k), odbc_sql_lit(v)))
-                .collect::<Vec<_>>()
-                .join(" AND ");
+            let wc = odbc_where_clause(&m.where_clause);
             Ok(format!("UPDATE {qt} SET {sc} WHERE {wc}"))
         }
         MutationOp::Delete => {
-            let mut whs: Vec<(&String, &serde_json::Value)> = m.where_clause.iter().collect();
-            whs.sort_by_key(|(k, _)| *k);
-            let wc = whs
-                .iter()
-                .map(|(k, v)| format!("{} = {}", quote_std(k), odbc_sql_lit(v)))
-                .collect::<Vec<_>>()
-                .join(" AND ");
+            if m.where_clause.is_empty() {
+                anyhow::bail!("DELETE mutation requires WHERE key(s)");
+            }
+            let wc = odbc_where_clause(&m.where_clause);
             Ok(format!("DELETE FROM {qt} WHERE {wc}"))
         }
     }
