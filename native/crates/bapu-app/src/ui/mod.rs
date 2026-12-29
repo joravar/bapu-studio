@@ -9,6 +9,7 @@ pub mod secrets_studio;
 pub mod stream_studio;
 pub mod syntax;
 pub mod theme;
+pub mod trust_modal;
 pub mod widgets;
 
 use crate::app::{BapuApp, Tab};
@@ -34,7 +35,7 @@ pub fn top_bar(app: &mut BapuApp, ctx: &egui::Context) {
         )
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                // Brand Identity: Real Logo + Title + AGPLv3 Tag
+                // Brand Identity: Real Logo + Title + Version Tag
                 ui.add(
                     egui::Image::new(bapu_logo())
                         .fit_to_exact_size(vec2(28.0, 28.0))
@@ -47,6 +48,42 @@ pub fn top_bar(app: &mut BapuApp, ctx: &egui::Context) {
                         .color(pal.text_main),
                 );
                 badge_pill(ui, concat!("v", env!("CARGO_PKG_VERSION")), pal.accent_primary);
+
+                // Clickable Trust & Data Boundary Inspector Pill
+                let trust_btn = Frame::none()
+                    .fill(pal.accent_emerald.gamma_multiply(0.14))
+                    .stroke(Stroke::new(1.0_f32, pal.accent_emerald.gamma_multiply(0.45)))
+                    .rounding(Rounding::same(10.0_f32))
+                    .inner_margin(Margin::symmetric(8.0_f32, 3.0_f32))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            paint_icon(ui, VectorIcon::ShieldKey, 11.5, pal.accent_emerald);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Local-Only ({} calls)",
+                                    app.outbound_audit.len()
+                                ))
+                                .size(10.8)
+                                .strong()
+                                .color(pal.accent_emerald),
+                            );
+                        });
+                    });
+                if trust_btn
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_text(
+                        "Inspect disk files, OS keychain vault, and outbound network audit log",
+                    )
+                    .clicked()
+                {
+                    app.trust_modal_open = !app.trust_modal_open;
+                    if app.trust_modal_open {
+                        app.last_disk_scan =
+                            Some(app.storage.scan_disk_for_plaintext_secrets());
+                    }
+                }
 
                 ui.add_space(6.0);
                 ui.separator();

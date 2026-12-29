@@ -463,6 +463,185 @@ impl Storage {
         }
         self.write_json("environments.json", &sanitized)
     }
+
+    // ---- Trust Layer: Legible Disk Boundary & Live Plaintext-Secret Verification ----
+
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.data_dir
+    }
+
+    pub fn audit_disk_files(&self) -> Vec<DiskFileAudit> {
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(&self.data_dir) else {
+            return out;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let (purpose, secret_policy) = match name.as_str() {
+                "collections.json" => (
+                    "Saved API collections & requests",
+                    "Sanitized — auth tokens/secrets stripped to OS keychain",
+                ),
+                "open_tabs.json" => (
+                    "Restored open API request tabs",
+                    "Sanitized — auth tokens/secrets stripped to OS keychain",
+                ),
+                "databases.json" => (
+                    "Database connection profiles & cached schema",
+                    "Sanitized — passwords, SSH/mTLS keys & credential URIs in OS keychain",
+                ),
+                "environments.json" => (
+                    "Environment variable sets",
+                    "Sanitized — variables marked Secret stored in OS keychain",
+                ),
+                "globals.json" => (
+                    "Global workspace variables",
+                    "Sanitized — variables marked Secret stored in OS keychain",
+                ),
+                "cookies.json" => (
+                    "RFC 6265 domain-scoped API Cookie Jar",
+                    "Local session cookies (clearable anytime)",
+                ),
+                "history.json" => (
+                    "API & SQL execution history log",
+                    "Non-secret URLs, timings & SQL text",
+                ),
+                "sql_tabs.json" | "sql_snippets.json" => (
+                    "Saved SQL scratchpads & snippets",
+                    "Local SQL text only",
+                ),
+                "ai_config.json" => (
+                    "AI Copilot provider & model preference",
+                    "Sanitized — BYOK API key stored in OS keychain",
+                ),
+                "ui_prefs.json" => ("Theme & layout preferences", "No secrets"),
+                "known_hosts" => (
+                    "SSH bastion TOFU host-key fingerprints",
+                    "Public host keys only",
+                ),
+                _ => ("Local workspace file", "Local only"),
+            };
+            out.push(DiskFileAudit {
+                filename: name,
+                size_bytes: meta.len(),
+                purpose,
+                secret_policy,
+            });
+        }
+        out.sort_by(|a, b| a.filename.cmp(&b.filename));
+        out
+    }
+
+    /// Walks all `.json` files inside `data_dir` and verifies that no non-template plaintext
+    /// secret fields remain on disk.
+    pub fn scan_disk_for_plaintext_secrets(&self) -> DiskSecretScanReport {
+        scan_dir_for_plaintext_secrets(&self.data_dir)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DiskFileAudit {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub purpose: &'static str,
+    pub secret_policy: &'static str,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DiskSecretScanReport {
+    pub files_scanned: usize,
+    pub findings: Vec<String>,
+}
+
+fn scan_dir_for_plaintext_secrets(dir: &std::path::Path) -> DiskSecretScanReport {
+    let mut report = DiskSecretScanReport::default();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return report;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        report.files_scanned += 1;
+        let fname = entry.file_name().to_string_lossy().into_owned();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                scan_json_value(&fname, "", &val, &mut report.findings);
+            }
+        }
+    }
+    report
+}
+
+fn scan_json_value(
+    fname: &str,
+    path: &str,
+    val: &serde_json::Value,
+    findings: &mut Vec<String>,
+) {
+    const SECRET_KEYS: &[&str] = &[
+        "password",
+        "sshPassword",
+        "sshPrivateKey",
+        "sslClientKey",
+        "tlsClientKeyPem",
+        "token",
+        "apiKeyValue",
+        "oauthClientSecret",
+        "awsSecretKey",
+        "awsSessionToken",
+        "jwtSecret",
+        "apiKey",
+    ];
+    match val {
+        serde_json::Value::Object(map) => {
+            if map.get("isSecret").and_then(|v| v.as_bool()) == Some(true) {
+                if let Some(v) = map.get("value").and_then(|v| v.as_str()) {
+                    if !v.trim().is_empty() && !is_template_placeholder(v) {
+                        let k = map.get("key").and_then(|x| x.as_str()).unwrap_or("?");
+                        findings.push(format!("{fname}:{path}[key={k}] plaintext isSecret value"));
+                    }
+                }
+            }
+            for (k, v) in map {
+                let child = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                if SECRET_KEYS.contains(&k.as_str()) {
+                    if let Some(s) = v.as_str() {
+                        if !s.trim().is_empty() && !is_template_placeholder(s) {
+                            findings.push(format!("{fname}:{child} contains plaintext value"));
+                        }
+                    }
+                } else if k == "connectionString" {
+                    if let Some(s) = v.as_str() {
+                        if connection_string_has_credentials(s) {
+                            findings.push(format!(
+                                "{fname}:{child} contains credential-bearing connection string"
+                            ));
+                        }
+                    }
+                } else {
+                    scan_json_value(fname, &child, v, findings);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                scan_json_value(fname, &format!("{path}[{i}]"), item, findings);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -484,5 +663,31 @@ mod tests {
         ));
         assert!(!connection_string_has_credentials("http://localhost:8123"));
         assert!(!connection_string_has_credentials("{{DATABASE_URL}}"));
+    }
+
+    #[test]
+    fn plaintext_secret_disk_scanner_passes_clean_files_and_flags_leaks() {
+        let dir = std::env::temp_dir().join(format!("bapu_trust_scan_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        fs::write(
+            dir.join("clean.json"),
+            r#"{"password": "{{DB_PASS}}", "variables": [{"key": "API_KEY", "value": "", "isSecret": true}]}"#,
+        )
+        .unwrap();
+        let clean_report = scan_dir_for_plaintext_secrets(&dir);
+        assert_eq!(clean_report.files_scanned, 1);
+        assert!(clean_report.findings.is_empty(), "{:?}", clean_report.findings);
+
+        fs::write(
+            dir.join("leak.json"),
+            r#"{"password": "raw_plaintext_password", "connectionString": "postgres://u:p@host/db"}"#,
+        )
+        .unwrap();
+        let leak_report = scan_dir_for_plaintext_secrets(&dir);
+        assert_eq!(leak_report.files_scanned, 2);
+        assert_eq!(leak_report.findings.len(), 2, "{:?}", leak_report.findings);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
