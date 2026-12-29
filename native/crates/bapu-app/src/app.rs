@@ -283,8 +283,21 @@ pub struct BapuApp {
     pub history: Vec<HistoryItem>,
     pub history_filter: String,
 
+    // Trust & Data Boundary Inspector
+    pub trust_modal_open: bool,
+    pub outbound_audit: Vec<OutboundAuditEntry>,
+    pub last_disk_scan: Option<bapu_core::storage::DiskSecretScanReport>,
+
     pub events_tx: mpsc::Sender<AsyncEvent>,
     pub events_rx: mpsc::Receiver<AsyncEvent>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OutboundAuditEntry {
+    pub timestamp: String,
+    pub category: &'static str,
+    pub target: String,
+    pub initiated_by: &'static str,
 }
 
 pub fn blank_request() -> ApiRequest {
@@ -599,8 +612,31 @@ impl BapuApp {
             revealed_secrets: HashSet::new(),
             history,
             history_filter: String::new(),
+            trust_modal_open: false,
+            outbound_audit: Vec::new(),
+            last_disk_scan: None,
             events_tx,
             events_rx,
+        }
+    }
+
+    pub fn record_outbound(
+        &mut self,
+        category: &'static str,
+        target: impl Into<String>,
+        initiated_by: &'static str,
+    ) {
+        let target = target.into();
+        let timestamp = chrono::Local::now().format("%H:%M:%S").to_string();
+        self.outbound_audit.push(OutboundAuditEntry {
+            timestamp,
+            category,
+            target,
+            initiated_by,
+        });
+        if self.outbound_audit.len() > 200 {
+            let overflow = self.outbound_audit.len() - 200;
+            self.outbound_audit.drain(0..overflow);
         }
     }
 
@@ -859,6 +895,12 @@ impl BapuApp {
         if self.active_request.url.trim().is_empty() || self.api_busy {
             return;
         }
+        let audit_target = format!(
+            "{} {}",
+            self.active_request.method.as_str(),
+            self.active_request.url.trim()
+        );
+        self.record_outbound("API HTTP", audit_target, "User clicked Send");
         self.api_busy = true;
         self.api_error = None;
 
@@ -1323,6 +1365,12 @@ impl BapuApp {
 
         self.revert_grid_changes();
         self.selected_grid_row = 0;
+        let db_target = format!(
+            "{:?} ({})",
+            db.kind,
+            db.host.as_deref().unwrap_or(&db.database)
+        );
+        self.record_outbound("Database", db_target, "User ran SQL query");
         self.grid_table_name = detect_single_table(&sql);
         self.db_busy = true;
         let db_name = db.name.clone();
@@ -1705,6 +1753,12 @@ impl BapuApp {
             self.db_status = Some("No database connection selected.".into());
             return;
         };
+        let target = format!(
+            "{:?} ({})",
+            db.kind,
+            db.host.as_deref().unwrap_or(&db.database)
+        );
+        self.record_outbound("Database", target, "User tested connection");
         self.db_busy = true;
         let tx = self.events_tx.clone();
         let handle = self.runtime.spawn(async move {
@@ -1722,6 +1776,12 @@ impl BapuApp {
         let Some(db) = self.resolved_active_db() else {
             return;
         };
+        let target = format!(
+            "{:?} ({})",
+            db.kind,
+            db.host.as_deref().unwrap_or(&db.database)
+        );
+        self.record_outbound("Database", target, "User loaded schema");
         self.db_busy = true;
         let db_id = db.id.clone();
         let tx = self.events_tx.clone();
@@ -1769,6 +1829,8 @@ impl BapuApp {
         if self.ai_busy || self.ai_prompt.trim().is_empty() {
             return;
         }
+        let ai_target = format!("{} ({})", self.ai_provider.label(), self.ai_base_url.trim());
+        self.record_outbound("AI Copilot", ai_target, "User sent AI prompt");
         self.ai_busy = true;
         self.ai_error = None;
 
@@ -1819,6 +1881,7 @@ impl BapuApp {
         if url.is_empty() {
             return;
         }
+        self.record_outbound("Stream WS/SSE", url.clone(), "User connected stream");
         self.stream_error = None;
         let tx = self.stream_events_tx.clone();
         let handle = match self.stream_kind {
@@ -2310,6 +2373,9 @@ impl eframe::App for BapuApp {
 
         if self.ai_modal_open {
             ui::ai_copilot::render_window(self, ctx);
+        }
+        if self.trust_modal_open {
+            ui::trust_modal::render_window(self, ctx);
         }
         if self.quick_find_open {
             ui::render_quick_find(self, ctx);

@@ -176,10 +176,18 @@ cargo run --release -p bapu-cli -- convert ./my-collection --to openapi --out op
 
 ---
 
-## 🔒 Security & Privacy
+## 🔒 Security, Privacy & Trust Boundaries
 
-* **Zero Plaintext Secrets on Disk:** Database passwords, SSH keys/passphrases, secret environment/global variables, and BYOK AI API keys are stored exclusively in your OS credential store (**Windows Credential Manager / DPAPI**, **macOS Keychain**, **Linux Secret Service**) via `keyring`.
-* **Air-Gapped Script Sandbox:** Pre-request and test scripts execute inside a pure-Rust `boa_engine` JS context with zero filesystem, network, process, or keychain access and a strict 5-second timeout.
+Bapu Studio includes a built-in **Trust & Data Boundary Inspector** (click the emerald **`Local-Only`** shield pill in the top header) that live-scans your local JSON files for plaintext secrets, inventories OS-keychain entries without revealing values, and logs every user-initiated outbound network call so every boundary is legible and verifiable at runtime.
+
+| Boundary | What Lives Here | Outbound / Disk Policy |
+| :--- | :--- | :--- |
+| **OS Keychain (`keyring`)** | DB passwords & credential URIs, SSH keys/passphrases, mTLS private keys, API auth tokens/secrets, Secret Env/Global/Collection vars, BYOK AI keys | Stored exclusively in **macOS Keychain**, **Windows Credential Manager (DPAPI)**, or **Linux Secret Service** — never written to disk JSON or Git-synced folders |
+| **Local App Data (`data_dir`)** | Sanitized `collections.json`, `databases.json`, `environments.json`, `globals.json`, `open_tabs.json`, `cookies.json`, `history.json`, `sql_tabs.json`, `known_hosts` | 100% local plain files; live-verifiable via the in-app **Re-Scan Disk JSON** audit |
+| **Outbound Network** | Only explicit user actions: API Send/Runner, DB queries/schema, WebSocket/SSE streams, and optional AI Copilot (`localhost` Ollama or BYOK) | **Zero** background calls, **zero** analytics/telemetry, **zero** crash reporters, **zero** forced cloud sync — every call recorded in the in-app **Outbound Audit Log** |
+| **JS Script Sandbox (`boa_engine`)** | Pre-request and post-response test scripts (`bapu.*` / `pm.*`) | Pure-Rust air-gapped engine: zero filesystem, network, process, or keychain access; 5-second timeout + bounded loop/recursion caps |
+| **Protocol & Prod Safety** | SSH tunnels (`known_hosts` + TOFU), MSSQL TLS validation by default, RFC 6265 origin-scoped Cookie Jar, DB `PROD` tags / Read-Only / Safe Mode | Blocks cross-domain cookie injection, mismatched SSH host keys, and unconfirmed `DROP`/`TRUNCATE`/unfiltered `DELETE`/`UPDATE` |
+
 * See [SECURITY.md](SECURITY.md) for full details and vulnerability reporting.
 
 ---
